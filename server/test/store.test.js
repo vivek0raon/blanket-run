@@ -95,3 +95,13 @@ test('delivered runs do not double-count as in-flight against remaining qty', ()
   assert.ok(second.run);
   assert.equal(second.run.qty, 30);
 });
+
+test('two volunteers can split a need with partial claims', () => {
+  const s = seed();
+  const r1 = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 20, volunteer: 'Vivek' });
+  const r2 = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 30, volunteer: 'Riya' });
+  assert.ok(r1.run && r2.run);
+  assert.equal(s.stock[0].qtyAvailable, 10);
+  const r3 = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 1, volunteer: 'Extra' });
+  assert.equal(r3.status, 400);
+});

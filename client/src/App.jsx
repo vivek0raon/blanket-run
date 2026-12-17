@@ -34,6 +34,7 @@ export default function App() {
   const [state, setState] = useState({ needs: [], stock: [], runs: [], weather: { tempC: 12, city: 'Ranchi', coldWaveThresholdC: 8 }, claimTtlMs: 900000, metrics: { claimsBlocked: 0, claimsAutoReleased: 0 }, events: [] });
   const [msg, setMsg] = useState('');
   const [otpInputs, setOtpInputs] = useState({});
+  const [claimQtys, setClaimQtys] = useState({});
   const [now, setNow] = useState(Date.now());
   const [needForm, setNeedForm] = useState({ shelter: '', item: 'blankets', qtyNeeded: 20, urgency: 'high', location: '' });
   const [stockForm, setStockForm] = useState({ point: '', item: 'blankets', qtyAvailable: 20, location: '' });
@@ -115,13 +116,11 @@ export default function App() {
     r.readAsDataURL(file);
   };
 
-  const claim = need => {
+  const claim = (need, maxClaimable) => {
     const stock = matchMap[need.id]?.match?.stock || state.stock.find(s => s.item === need.item && s.qtyAvailable > 0);
     if (!stock) return setMsg(`No ${need.item} in stock`);
-    const inFlight = state.runs.filter(r => r.needId === need.id && (r.status === 'claimed' || r.status === 'picked_up')).reduce((a, r) => a + r.qty, 0);
-    const remaining = Math.max(0, need.qtyNeeded - need.qtyDelivered - inFlight);
-    const qty = Math.min(remaining, stock.qtyAvailable);
-    if (qty <= 0) return setMsg('Need is already fully covered');
+    const qty = Number(claimQtys[need.id] ?? maxClaimable);
+    if (!Number.isFinite(qty) || qty <= 0) return setMsg('Enter a valid quantity');
     act(() => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token));
   };
 
@@ -271,8 +270,12 @@ export default function App() {
       <section><h2>Shelter needs {user.role === 'shelter' && <span className="badge otp">Shelter OTP Desk</span>}</h2><div className="grid">
         {[...state.needs].sort((a, b) => (matchMap[b.id]?.priority || 0) - (matchMap[a.id]?.priority || 0)).map(n => {
           const incomingRuns = state.runs.filter(r => r.needId === n.id && (r.status === 'claimed' || r.status === 'picked_up') && r.otp);
+          const inFlight = state.runs.filter(r => r.needId === n.id && (r.status === 'claimed' || r.status === 'picked_up')).reduce((a, r) => a + r.qty, 0);
+          const remaining = Math.max(0, n.qtyNeeded - n.qtyDelivered - inFlight);
+          const matchedStock = matchMap[n.id]?.match?.stock || state.stock.find(s => s.item === n.item && s.qtyAvailable > 0);
+          const maxClaimable = Math.min(remaining, matchedStock?.qtyAvailable || 0);
           return <article key={n.id}><h3>{n.shelter}</h3>
-            <p>{n.qtyDelivered}/{n.qtyNeeded} {n.item} delivered · {n.urgency} urgency · {n.location}</p>
+            <p>{n.qtyDelivered}/{n.qtyNeeded} {n.item} delivered · {inFlight > 0 ? `${inFlight} in transit · ` : ''}{n.urgency} urgency · {n.location}</p>
             <progress value={n.qtyDelivered} max={n.qtyNeeded} />
             <p>
               Status: <b>{n.status}</b>{' '}
@@ -287,7 +290,22 @@ export default function App() {
                 {incomingRuns.map(r => <p key={r.id}>{r.volunteer} ({r.qty} {n.item}, {r.status}): <code className="otp-code">{r.otp}</code></p>)}
               </div>
             )}
-            {user.role === 'volunteer' && n.status === 'open' && <button onClick={() => claim(n)}>Claim this run</button>}
+            {user.role === 'volunteer' && n.status === 'open' && maxClaimable > 0 && (
+              <div className="claim-row">
+                <input
+                  type="number"
+                  className="qty-input"
+                  min={1}
+                  max={maxClaimable}
+                  value={claimQtys[n.id] ?? maxClaimable}
+                  onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
+                />
+                <button onClick={() => claim(n, maxClaimable)}>Claim ({claimQtys[n.id] ?? maxClaimable}/{remaining})</button>
+              </div>
+            )}
+            {user.role === 'volunteer' && n.status === 'open' && remaining === 0 && (
+              <p className="muted">All {n.qtyNeeded} items claimed in flight — awaiting delivery.</p>
+            )}
           </article>;
         })}
       </div></section>
@@ -315,7 +333,12 @@ export default function App() {
               {(r.status === 'picked_up' || r.status === 'delivered') && (isOwner || user.role === 'shelter') && (
                 <label className="proof">📷 Delivery photo <input type="file" accept="image/*" onChange={e => uploadProof(r, e.target.files[0])} /></label>
               )}
-              {r.proofUrl && <a href={r.proofUrl} target="_blank" rel="noreferrer">View proof ({r.proofStorage})</a>}
+              {r.proofUrl && (
+                <a className="proof-thumb" href={r.proofUrl} target="_blank" rel="noreferrer">
+                  <img src={r.proofUrl} alt="Delivery proof" />
+                  <span>{r.proofStorage}</span>
+                </a>
+              )}
               {r.status === 'picked_up' && isOwner && (
                 <span className="otp-confirm">
                   <input
