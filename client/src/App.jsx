@@ -328,6 +328,7 @@ export default function App() {
             <button className="ghost" onClick={() => act(() => api('/api/weather', { tempC: 20 }, token))}>20°C</button>
             <button className="ghost" onClick={() => act(() => api('/api/weather', { tempC: 4 }, token))}>4°C</button>
             <button className="ghost" onClick={() => act(() => api('/api/weather', { tempC: 0 }, token))}>0°C</button>
+            <button className="ghost" onClick={() => act(() => api('/api/weather/live', {}, token))}>🌐 Live</button>
           </div>
         </div>
         <div className="control-block">

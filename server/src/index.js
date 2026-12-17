@@ -156,6 +156,17 @@ export async function createServerApp({ repo: customRepo, startSweeper = true } 
     emit();
     res.json(state.weather);
   }));
+  app.post('/api/weather/live', requireAuth, wrap(async (_req, res) => {
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=23.3441&longitude=85.3096&current=temperature_2m';
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return res.status(502).json({ error: 'Live weather fetch failed' });
+    const data = await r.json();
+    const tempC = Number(data?.current?.temperature_2m);
+    if (!Number.isFinite(tempC)) return res.status(502).json({ error: 'Invalid live weather reading' });
+    state = await repo.setWeather(Math.round(tempC * 10) / 10);
+    emit();
+    res.json({ ...state.weather, source: 'open-meteo' });
+  }));
   app.post('/api/settings/ttl', requireAuth, wrap(async (req, res) => {
     const ttlMs = Number(req.body?.ttlMs);
     if (!Number.isFinite(ttlMs) || ttlMs < 5000 || ttlMs > 24 * 60 * 60 * 1000) {
