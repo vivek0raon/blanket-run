@@ -1,0 +1,448 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  ScanCommand,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+  BatchWriteCommand,
+  TransactWriteCommand,
+} from '@aws-sdk/lib-dynamodb';
+import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, DEFAULT_CLAIM_TTL_MS } from './store.js';
+
+const stripKeys = ({ pk, sk, ...rest }) => rest;
+const generateOtp = () => String(Math.floor(1000 + Math.random() * 9000));
+
+function sortByCreated(list, desc = false) {
+  return [...list].sort((a, b) => {
+    const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    if (ta !== tb) return desc ? tb - ta : ta - tb;
+    return String(a.id).localeCompare(String(b.id));
+  });
+}
+
+export function createMemoryRepo() {
+  let state = seed();
+  return {
+    mode: 'memory',
+    async init() { return state; },
+    async getState(now = Date.now()) {
+      const changed = memExpire(state, now);
+      return { state, changed };
+    },
+    async reset() {
+      state = seed();
+      return state;
+    },
+    async setWeather(tempC) {
+      state.weather = { ...state.weather, tempC };
+      return state;
+    },
+    async setTtl(ttlMs) {
+      state.claimTtlMs = ttlMs;
+      return state;
+    },
+    async addNeed({ shelter, item, qtyNeeded, urgency, location }) {
+      const need = { id: `need-${Date.now()}`, shelter, item, qtyNeeded: +qtyNeeded, qtyDelivered: 0, urgency: urgency || 'medium', location: location || '', status: 'open' };
+      state.needs.unshift(need);
+      return { need, state };
+    },
+    async addStock({ point, item, qtyAvailable, location }) {
+      const stock = { id: `stock-${Date.now()}`, point, item, qtyAvailable: +qtyAvailable, qtyReserved: 0, location: location || '' };
+      state.stock.unshift(stock);
+      return { stock, state };
+    },
+    async claimRun(input) {
+      const expiredChanged = memExpire(state);
+      const out = memClaim(state, input);
+      return { ...out, state, expiredChanged };
+    },
+    async advanceRun(runId, to, opts) {
+      const expiredChanged = memExpire(state);
+      const out = memAdvance(state, runId, to, opts);
+      return { ...out, state, expiredChanged };
+    },
+    async setProof(runId, { proofUrl, proofStorage }) {
+      const run = state.runs.find(r => r.id === runId);
+      if (!run) return { error: 'Run not found', status: 404 };
+      run.proofUrl = proofUrl;
+      run.proofStorage = proofStorage;
+      return { run, state };
+    },
+    async expireStale(now = Date.now()) {
+      const changed = memExpire(state, now);
+      return { changed, state };
+    },
+  };
+}
+
+export function createDynamoRepo({ tableName, region = process.env.AWS_REGION || 'us-east-1', docClient } = {}) {
+  if (!tableName) throw new Error('tableName is required');
+  const db = docClient || DynamoDBDocumentClient.from(new DynamoDBClient({ region }), {
+    marshallOptions: { removeUndefinedValues: true },
+  });
+
+  async function scanAll() {
+    const items = [];
+    let ExclusiveStartKey;
+    do {
+      const res = await db.send(new ScanCommand({ TableName: tableName, ExclusiveStartKey }));
+      if (res.Items) items.push(...res.Items);
+      ExclusiveStartKey = res.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return items;
+  }
+
+  function buildState(items) {
+    const defaults = seed();
+    const needs = sortByCreated(items.filter(i => i.pk === 'NEED').map(stripKeys), true);
+    const stock = sortByCreated(items.filter(i => i.pk === 'STOCK').map(stripKeys), true);
+    const runs = sortByCreated(items.filter(i => i.pk === 'RUN').map(stripKeys), false);
+    const meta = items.find(i => i.pk === 'META' && i.sk === 'CONFIG');
+    return {
+      needs,
+      stock,
+      runs,
+      weather: meta?.weather || defaults.weather,
+      claimTtlMs: meta?.claimTtlMs ?? defaults.claimTtlMs,
+    };
+  }
+
+  async function batchWrite(requests) {
+    for (let i = 0; i < requests.length; i += 25) {
+      let chunk = requests.slice(i, i + 25);
+      while (chunk.length > 0) {
+        const res = await db.send(new BatchWriteCommand({ RequestItems: { [tableName]: chunk } }));
+        chunk = res.UnprocessedItems?.[tableName] || [];
+      }
+    }
+  }
+
+  async function seedTable() {
+    const s = seed();
+    const baseTs = Date.now();
+    const requests = [
+      ...s.needs.map((n, idx) => ({
+        PutRequest: {
+          Item: {
+            pk: 'NEED',
+            sk: n.id,
+            ...n,
+            qtyInFlight: 0,
+            qtyRemaining: n.qtyNeeded - n.qtyDelivered,
+            createdAt: new Date(baseTs - idx).toISOString(),
+          },
+        },
+      })),
+      ...s.stock.map((st, idx) => ({
+        PutRequest: {
+          Item: {
+            pk: 'STOCK',
+            sk: st.id,
+            ...st,
+            createdAt: new Date(baseTs - idx).toISOString(),
+          },
+        },
+      })),
+      {
+        PutRequest: {
+          Item: { pk: 'META', sk: 'CONFIG', weather: s.weather, claimTtlMs: s.claimTtlMs },
+        },
+      },
+    ];
+    await batchWrite(requests);
+    return s;
+  }
+
+  async function loadState() {
+    return buildState(await scanAll());
+  }
+
+  async function expireStale(now = Date.now()) {
+    const items = await scanAll();
+    const runs = items.filter(i => i.pk === 'RUN' && i.status === 'claimed' && i.expiresAt && new Date(i.expiresAt).getTime() <= now);
+    let changed = false;
+    const nowIso = new Date(now).toISOString();
+    for (const run of runs) {
+      try {
+        await db.send(new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'RUN', sk: run.id },
+                UpdateExpression: 'SET #status = :expired, expiredAt = :now',
+                ConditionExpression: '#status = :claimed',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: { ':expired': 'expired', ':claimed': 'claimed', ':now': nowIso },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'STOCK', sk: run.stockId },
+                UpdateExpression: 'SET qtyReserved = qtyReserved - :q, qtyAvailable = qtyAvailable + :q',
+                ConditionExpression: 'qtyReserved >= :q',
+                ExpressionAttributeValues: { ':q': run.qty },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'NEED', sk: run.needId },
+                UpdateExpression: 'SET qtyRemaining = qtyRemaining + :q, qtyInFlight = qtyInFlight - :q',
+                ConditionExpression: 'attribute_exists(pk)',
+                ExpressionAttributeValues: { ':q': run.qty },
+              },
+            },
+          ],
+        }));
+        changed = true;
+      } catch (err) {
+        if (err.name !== 'TransactionCanceledException') throw err;
+      }
+    }
+    return { changed, state: await loadState() };
+  }
+
+  return {
+    mode: 'dynamodb',
+    async init() {
+      const items = await scanAll();
+      if (items.length === 0) return seedTable();
+      return buildState(items);
+    },
+    async getState(now = Date.now()) {
+      const { changed, state } = await expireStale(now);
+      return { state, changed };
+    },
+    async reset() {
+      const items = await scanAll();
+      if (items.length > 0) {
+        await batchWrite(items.map(i => ({ DeleteRequest: { Key: { pk: i.pk, sk: i.sk } } })));
+      }
+      return seedTable();
+    },
+    async setWeather(tempC) {
+      const state = await loadState();
+      const weather = { ...state.weather, tempC };
+      await db.send(new UpdateCommand({
+        TableName: tableName,
+        Key: { pk: 'META', sk: 'CONFIG' },
+        UpdateExpression: 'SET weather = :w, claimTtlMs = if_not_exists(claimTtlMs, :ttl)',
+        ExpressionAttributeValues: { ':w': weather, ':ttl': DEFAULT_CLAIM_TTL_MS },
+      }));
+      return loadState();
+    },
+    async setTtl(ttlMs) {
+      const state = await loadState();
+      await db.send(new UpdateCommand({
+        TableName: tableName,
+        Key: { pk: 'META', sk: 'CONFIG' },
+        UpdateExpression: 'SET claimTtlMs = :ttl, weather = if_not_exists(weather, :w)',
+        ExpressionAttributeValues: { ':ttl': ttlMs, ':w': state.weather },
+      }));
+      return loadState();
+    },
+    async addNeed({ shelter, item, qtyNeeded, urgency, location }) {
+      const qty = +qtyNeeded;
+      const need = {
+        id: `need-${Date.now()}`,
+        shelter,
+        item,
+        qtyNeeded: qty,
+        qtyDelivered: 0,
+        urgency: urgency || 'medium',
+        location: location || '',
+        status: 'open',
+        createdAt: new Date().toISOString(),
+      };
+      await db.send(new PutCommand({
+        TableName: tableName,
+        Item: { pk: 'NEED', sk: need.id, ...need, qtyInFlight: 0, qtyRemaining: qty },
+      }));
+      return { need, state: await loadState() };
+    },
+    async addStock({ point, item, qtyAvailable, location }) {
+      const stock = {
+        id: `stock-${Date.now()}`,
+        point,
+        item,
+        qtyAvailable: +qtyAvailable,
+        qtyReserved: 0,
+        location: location || '',
+        createdAt: new Date().toISOString(),
+      };
+      await db.send(new PutCommand({
+        TableName: tableName,
+        Item: { pk: 'STOCK', sk: stock.id, ...stock },
+      }));
+      return { stock, state: await loadState() };
+    },
+    async claimRun({ needId, stockId, qty, volunteer, ttlMs, now = Date.now(), otp }) {
+      const { changed: expiredChanged } = await expireStale(now);
+      const [{ Item: need }, { Item: stock }, { Item: meta }] = await Promise.all([
+        db.send(new GetCommand({ TableName: tableName, Key: { pk: 'NEED', sk: needId } })),
+        db.send(new GetCommand({ TableName: tableName, Key: { pk: 'STOCK', sk: stockId } })),
+        db.send(new GetCommand({ TableName: tableName, Key: { pk: 'META', sk: 'CONFIG' } })),
+      ]);
+      if (!need || !stock) return { error: 'Need or stock not found', status: 404, expiredChanged };
+      if (need.item !== stock.item) return { error: 'Item mismatch', status: 400, expiredChanged };
+      const remaining = need.qtyRemaining ?? Math.max(0, need.qtyNeeded - need.qtyDelivered - (need.qtyInFlight || 0));
+      if (qty <= 0 || qty > remaining) return { error: `Only ${remaining} still needed`, status: 400, expiredChanged };
+      if (stock.qtyAvailable < qty) return { error: `Only ${stock.qtyAvailable} available — already claimed`, status: 409, expiredChanged };
+
+      const effectiveTtl = ttlMs ?? meta?.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS;
+      const run = {
+        id: `run-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        needId,
+        stockId,
+        qty,
+        volunteer: volunteer || 'Volunteer',
+        status: 'claimed',
+        otp: otp || generateOtp(),
+        createdAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + effectiveTtl).toISOString(),
+      };
+
+      try {
+        await db.send(new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'STOCK', sk: stockId },
+                UpdateExpression: 'SET qtyAvailable = qtyAvailable - :q, qtyReserved = qtyReserved + :q',
+                ConditionExpression: 'qtyAvailable >= :q AND #item = :item',
+                ExpressionAttributeNames: { '#item': 'item' },
+                ExpressionAttributeValues: { ':q': qty, ':item': need.item },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'NEED', sk: needId },
+                UpdateExpression: 'SET qtyRemaining = qtyRemaining - :q, qtyInFlight = if_not_exists(qtyInFlight, :zero) + :q',
+                ConditionExpression: '#status = :open AND qtyRemaining >= :q',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: { ':q': qty, ':zero': 0, ':open': 'open' },
+              },
+            },
+            {
+              Put: {
+                TableName: tableName,
+                Item: { pk: 'RUN', sk: run.id, ...run },
+                ConditionExpression: 'attribute_not_exists(pk)',
+              },
+            },
+          ],
+        }));
+      } catch (err) {
+        if (err.name === 'TransactionCanceledException') {
+          const reasons = err.CancellationReasons || [];
+          if (reasons[0]?.Code === 'ConditionalCheckFailed') {
+            return { error: 'Stock already claimed by another volunteer', status: 409, expiredChanged };
+          }
+          return { error: 'Need already covered or closed', status: 400, expiredChanged };
+        }
+        throw err;
+      }
+      return { run, state: await loadState(), expiredChanged };
+    },
+    async advanceRun(runId, to, { otp, now = Date.now() } = {}) {
+      const { changed: expiredChanged } = await expireStale(now);
+      const { Item: run } = await db.send(new GetCommand({ TableName: tableName, Key: { pk: 'RUN', sk: runId } }));
+      if (!run) return { error: 'Run not found', status: 404, expiredChanged };
+      const order = ['claimed', 'picked_up', 'delivered'];
+      if (order.indexOf(to) !== order.indexOf(run.status) + 1) {
+        return { error: `Cannot go ${run.status} -> ${to}`, status: 400, expiredChanged };
+      }
+
+      if (to === 'picked_up') {
+        try {
+          await db.send(new UpdateCommand({
+            TableName: tableName,
+            Key: { pk: 'RUN', sk: runId },
+            UpdateExpression: 'SET #status = :to',
+            ConditionExpression: '#status = :from',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':to': 'picked_up', ':from': 'claimed' },
+          }));
+        } catch (err) {
+          if (err.name === 'ConditionalCheckFailedException') {
+            return { error: `Run is no longer claimed`, status: 400, expiredChanged };
+          }
+          throw err;
+        }
+        return { run: { ...stripKeys(run), status: 'picked_up' }, state: await loadState(), expiredChanged };
+      }
+
+      if (!otp || String(otp).trim() !== run.otp) {
+        return { error: 'Invalid shelter OTP — ask the shelter for the 4-digit delivery code', status: 403, expiredChanged };
+      }
+      const { Item: need } = await db.send(new GetCommand({ TableName: tableName, Key: { pk: 'NEED', sk: run.needId } }));
+      const nextStatus = need && (need.qtyDelivered + run.qty >= need.qtyNeeded) ? 'fulfilled' : 'open';
+      const deliveredAt = new Date(now).toISOString();
+
+      try {
+        await db.send(new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'RUN', sk: runId },
+                UpdateExpression: 'SET #status = :delivered, deliveredAt = :now',
+                ConditionExpression: '#status = :picked_up AND otp = :otp',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: { ':delivered': 'delivered', ':picked_up': 'picked_up', ':otp': String(otp).trim(), ':now': deliveredAt },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'STOCK', sk: run.stockId },
+                UpdateExpression: 'SET qtyReserved = qtyReserved - :q',
+                ConditionExpression: 'qtyReserved >= :q',
+                ExpressionAttributeValues: { ':q': run.qty },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: { pk: 'NEED', sk: run.needId },
+                UpdateExpression: 'SET qtyInFlight = qtyInFlight - :q, qtyDelivered = qtyDelivered + :q, #status = :nextStatus',
+                ConditionExpression: 'attribute_exists(pk)',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: { ':q': run.qty, ':nextStatus': nextStatus },
+              },
+            },
+          ],
+        }));
+      } catch (err) {
+        if (err.name === 'TransactionCanceledException') {
+          return { error: 'Delivery verification failed — refresh and retry', status: 409, expiredChanged };
+        }
+        throw err;
+      }
+      return { run: { ...stripKeys(run), status: 'delivered', deliveredAt }, state: await loadState(), expiredChanged };
+    },
+    async setProof(runId, { proofUrl, proofStorage }) {
+      try {
+        const res = await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'RUN', sk: runId },
+          UpdateExpression: 'SET proofUrl = :u, proofStorage = :s',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: { ':u': proofUrl, ':s': proofStorage },
+          ReturnValues: 'ALL_NEW',
+        }));
+        return { run: stripKeys(res.Attributes), state: await loadState() };
+      } catch (err) {
+        if (err.name === 'ConditionalCheckFailedException') return { error: 'Run not found', status: 404 };
+        throw err;
+      }
+    },
+    expireStale,
+  };
+}
