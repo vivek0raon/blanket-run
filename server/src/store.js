@@ -88,13 +88,12 @@ export function advanceRun(state, runId, to, { otp, now = Date.now() } = {}) {
   return { run };
 }
 
-// Cold-wave boost: as temp drops below 10°C, urgent winter needs auto-rise sharply.
+// Cold-wave boost: scales with urgency as temperature drops.
 export function coldWaveBoost(need, tempC = 12) {
-  const drop = Math.max(0, 10 - tempC);
-  if (drop === 0) return 0;
-  const weight = { high: 8, medium: 3, low: 1 }[need.urgency] ?? 2;
-  const blanketBonus = need.item === 'blankets' && tempC <= COLD_WAVE_THRESHOLD_C ? 10 : 0;
-  return Math.round(drop * weight) + blanketBonus;
+  const coldBase = tempC <= 5 ? 60 : tempC <= 10 ? 35 : tempC <= 15 ? 15 : 0;
+  if (coldBase === 0) return 0;
+  const urgencyWeight = { high: 100, medium: 60, low: 30 }[need.urgency] ?? 50;
+  return Math.round(coldBase * urgencyWeight / 100);
 }
 
 // Priority: urgency dominates, boosted by cold-wave severity and how uncovered the need is.

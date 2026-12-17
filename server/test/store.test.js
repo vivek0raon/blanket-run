@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { seed, claimRun, advanceRun, matches, expireStaleClaims, priorityScore } from '../src/store.js';
+import { seed, claimRun, advanceRun, matches, expireStaleClaims, priorityScore, coldWaveBoost } from '../src/store.js';
 
 test('second volunteer cannot claim already-reserved stock', () => {
   const s = seed();
@@ -30,23 +30,34 @@ test('delivery requires shelter 4-digit OTP confirmation', () => {
   assert.equal(s.stock[0].qtyReserved, 0);
 });
 
-test('cold-wave temperature drop auto-boosts urgent needs', () => {
+test('at 3C, high-urgency need priority rises more than medium-urgency need vs 20C', () => {
   const s = seed();
   // Simulate need-1 mostly covered (45/50 delivered) vs need-2 fully uncovered (0/30)
   s.needs[0].qtyDelivered = 45;
-  s.weather.tempC = 14;
+  s.weather.tempC = 20;
   const warmHigh = priorityScore(s.needs[0], s);
   const warmMed = priorityScore(s.needs[1], s);
-  assert.ok(warmMed > warmHigh, 'at 14C, fully uncovered medium outranks 90%-covered high');
+  assert.ok(warmMed > warmHigh, 'at 20C, fully uncovered medium outranks 90%-covered high');
 
-  s.weather.tempC = 2; // severe cold wave
+  s.weather.tempC = 3;
+  const coldHigh = priorityScore(s.needs[0], s);
+  const coldMed = priorityScore(s.needs[1], s);
+  const highRise = coldHigh - warmHigh;
+  const medRise = coldMed - warmMed;
+  assert.equal(highRise, 60);
+  assert.equal(medRise, 36);
+  assert.ok(highRise > medRise, 'high-urgency priority rises more than medium-urgency at 3C vs 20C');
+
   const m = matches(s);
-  assert.equal(m[0].needId, 'need-1', 'in cold wave, urgent high need auto-rises to #1');
+  assert.equal(m[0].needId, 'need-1', 'in 3C cold wave, urgent high need auto-rises to #1');
   assert.equal(m[0].coldWave, true);
-  assert.ok(m[0].coldBoost > m[1].coldBoost);
+  assert.equal(coldWaveBoost({ urgency: 'low' }, 3), 18);
+  assert.equal(coldWaveBoost({ urgency: 'medium' }, 10), 21);
+  assert.equal(coldWaveBoost({ urgency: 'high' }, 15), 15);
+  assert.equal(coldWaveBoost({ urgency: 'high' }, 20), 0);
 });
 
-test('expired unpicked claim auto-releases stock back to available', () => {
+test('claim 50 -> expire it -> claim 50 again succeeds and ignores expired/delivered in-flight', () => {
   const s = seed();
   const t0 = 1_700_000_000_000;
   const { run } = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'NoShow', ttlMs: 60_000, now: t0 });
@@ -59,10 +70,26 @@ test('expired unpicked claim auto-releases stock back to available', () => {
   assert.equal(s.stock[0].qtyAvailable, 60);
   assert.equal(s.stock[0].qtyReserved, 0);
 
+  // Expired run must not count as in-flight for priority uncovered score
+  s.weather.tempC = 20;
+  assert.equal(priorityScore(s.needs[0], s), 150);
+
   const pickupAfterExpiry = advanceRun(s, run.id, 'picked_up', { now: t0 + 61_000 });
   assert.equal(pickupAfterExpiry.status, 400);
 
   const reclaim = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'Reliable', now: t0 + 62_000 });
   assert.ok(reclaim.run);
+  assert.equal(reclaim.run.qty, 50);
   assert.equal(s.stock[0].qtyAvailable, 10);
+});
+
+test('delivered runs do not double-count as in-flight against remaining qty', () => {
+  const s = seed();
+  const { run } = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 20, volunteer: 'A' });
+  advanceRun(s, run.id, 'picked_up');
+  advanceRun(s, run.id, 'delivered', { otp: run.otp });
+  // need-1 had 50 needed, 20 delivered -> 30 remaining (delivered run must not count as in-flight too)
+  const second = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 30, volunteer: 'B' });
+  assert.ok(second.run);
+  assert.equal(second.run.qty, 30);
 });
