@@ -57,7 +57,7 @@ function makeMockDocClient() {
     } else if (expr.includes('proofUrl = :u')) {
       next.proofUrl = vals[':u'];
       next.proofStorage = vals[':s'];
-    } else if (expr.includes('metrics = :m, events = :e')) {
+    } else if (expr.includes('#metrics = :m, #events = :e')) {
       next.metrics = vals[':m'];
       next.events = vals[':e'];
     }

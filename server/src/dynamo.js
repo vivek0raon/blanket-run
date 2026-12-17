@@ -139,7 +139,8 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
     await db.send(new UpdateCommand({
       TableName: tableName,
       Key: { pk: 'META', sk: 'CONFIG' },
-      UpdateExpression: 'SET metrics = :m, events = :e',
+      UpdateExpression: 'SET #metrics = :m, #events = :e',
+      ExpressionAttributeNames: { '#metrics': 'metrics', '#events': 'events' },
       ExpressionAttributeValues: { ':m': metrics, ':e': events },
     }));
   }
