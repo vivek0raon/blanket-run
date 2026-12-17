@@ -8,6 +8,8 @@ export default function App() {
   const [state, setState] = useState({ needs: [], stock: [], runs: [] });
   const [msg, setMsg] = useState('');
   const [volunteer, setVolunteer] = useState('Vivek');
+  const [needForm, setNeedForm] = useState({shelter:'',item:'blankets',qtyNeeded:20,urgency:'high',location:''});
+  const [stockForm, setStockForm] = useState({point:'',item:'blankets',qtyAvailable:20,location:''});
   useEffect(() => { const s = io(); s.on('state', setState); return () => s.close(); }, []);
   const act = async fn => { try { await fn(); setMsg(''); } catch (e) { setMsg(e.message); } };
   const claim = need => {
@@ -22,11 +24,29 @@ export default function App() {
       <label>Volunteer <input value={volunteer} onChange={e => setVolunteer(e.target.value)} /></label>
       <button onClick={() => act(() => api('/api/reset'))}>Reset demo</button></header>
       {msg && <p className="error">{msg}</p>}
+      <section className="stats">
+        <article><h3>{state.needs.reduce((a,n)=>a+n.qtyDelivered,0)}</h3><p>items delivered</p></article>
+        <article><h3>{state.stock.reduce((a,s)=>a+s.qtyAvailable,0)}</h3><p>items in stock</p></article>
+        <article><h3>{state.runs.filter(r=>r.status!=='delivered').length}</h3><p>active runs</p></article>
+      </section>
+      <section><h2>Add shelter need</h2><form onSubmit={e=>{e.preventDefault();act(()=>api('/api/needs',needForm));}}>
+        <input placeholder="Shelter name" required value={needForm.shelter} onChange={e=>setNeedForm({...needForm,shelter:e.target.value})}/>
+        <select value={needForm.item} onChange={e=>setNeedForm({...needForm,item:e.target.value})}><option>blankets</option><option>jackets</option><option>sweaters</option></select>
+        <input type="number" min="1" value={needForm.qtyNeeded} onChange={e=>setNeedForm({...needForm,qtyNeeded:e.target.value})}/>
+        <input placeholder="Location" value={needForm.location} onChange={e=>setNeedForm({...needForm,location:e.target.value})}/>
+        <button>Add need</button></form></section>
+      <section><h2>Add donated stock</h2><form onSubmit={e=>{e.preventDefault();act(()=>api('/api/stock',stockForm));}}>
+        <input placeholder="Collection point" required value={stockForm.point} onChange={e=>setStockForm({...stockForm,point:e.target.value})}/>
+        <select value={stockForm.item} onChange={e=>setStockForm({...stockForm,item:e.target.value})}><option>blankets</option><option>jackets</option><option>sweaters</option></select>
+        <input type="number" min="1" value={stockForm.qtyAvailable} onChange={e=>setStockForm({...stockForm,qtyAvailable:e.target.value})}/>
+        <input placeholder="Location" value={stockForm.location} onChange={e=>setStockForm({...stockForm,location:e.target.value})}/>
+        <button>Add stock</button></form></section>
       <section><h2>Shelter needs</h2><div className="grid">
         {state.needs.map(n => <article key={n.id}><h3>{n.shelter}</h3>
           <p>{n.qtyDelivered}/{n.qtyNeeded} {n.item} delivered · {n.urgency} urgency · {n.location}</p>
           <progress value={n.qtyDelivered} max={n.qtyNeeded} />
           <p>Status: <b>{n.status}</b></p>
+          {n.status==='open' && <p>{state.stock.filter(s=>s.item===n.item).reduce((a,s)=>a+s.qtyAvailable,0)} {n.item} available nearby</p>}
           {n.status === 'open' && <button onClick={() => claim(n)}>Claim this run</button>}
         </article>)}
       </div></section>
