@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
+import RouteMap from './RouteMap.jsx';
 
 const STORAGE_KEY = 'blanket_run_token';
 const ROLE_LABEL = { volunteer: 'Volunteer', shelter: 'Shelter', hub: 'Collection Hub' };
@@ -322,6 +323,15 @@ export default function App() {
               </div>
             </div>
 
+            {(isClaimed || isPicked) && need && (
+              <RouteMap
+                shelterName={need.shelter}
+                shelterLocation={need.location}
+                pickupName={stock?.point}
+                pickupLocation={stock?.location}
+              />
+            )}
+
             {isPicked && user.role === 'volunteer' && (
               <p className="muted">Ask shelter staff for their 4-digit arrival OTP when handing over supplies.</p>
             )}
@@ -527,6 +537,12 @@ export default function App() {
                           Pickup at <b>{m.match.stock.point}</b> ({m.match.stock.qtyAvailable} avail)
                         </p>
                       )}
+                      <RouteMap
+                        shelterName={n.shelter}
+                        shelterLocation={n.location}
+                        pickupName={matchedStock?.point}
+                        pickupLocation={matchedStock?.location}
+                      />
                       {n.status === 'open' && maxClaimable > 0 && (
                         <div className="claim-bar">
                           <input

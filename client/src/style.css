@@ -533,6 +533,65 @@ input:focus, select:focus {
   margin-top: 12px;
 }
 
+.route-map-card {
+  position: relative;
+  margin-top: 10px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #f4f8fc;
+}
+
+.route-map-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.map-label {
+  font-size: 10px;
+  font-weight: 700;
+  fill: #1e293b;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.map-label.dest {
+  fill: #065f46;
+}
+
+.route-map-overlay {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.map-chip {
+  pointer-events: auto;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.map-chip.link {
+  text-decoration: none;
+  color: #ea580c;
+}
+.map-chip.link:hover { background: #fff; }
+
 .qty-box { width: 76px; text-align: center; font-weight: 700; }
 .claim-bar button { flex: 1; }
 
