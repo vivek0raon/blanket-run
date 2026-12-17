@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import { seed, claimRun, advanceRun, matches } from './store.js';
+import { seed, claimRun, advanceRun, matches, expireStaleClaims } from './store.js';
 
 const app = express();
 app.use(cors()); app.use(express.json({ limit: '4mb' }));
@@ -11,10 +11,32 @@ const io = new Server(http, { cors: { origin: '*' } });
 let state = seed();
 const emit = () => io.emit('state', state);
 
+setInterval(() => {
+  if (expireStaleClaims(state)) emit();
+}, 1000);
+
 app.get('/api/health', (_, res) => res.json({ ok: true, service: 'blanket-run' }));
-app.get('/api/matches', (_, res) => res.json(matches(state)));
-app.get('/api/state', (_, res) => res.json(state));
+app.get('/api/matches', (_, res) => { if (expireStaleClaims(state)) emit(); res.json(matches(state)); });
+app.get('/api/state', (_, res) => { if (expireStaleClaims(state)) emit(); res.json(state); });
 app.post('/api/reset', (_, res) => { state = seed(); emit(); res.json(state); });
+app.post('/api/weather', (req, res) => {
+  const tempC = Number(req.body?.tempC);
+  if (!Number.isFinite(tempC) || tempC < -30 || tempC > 50) {
+    return res.status(400).json({ error: 'tempC must be between -30 and 50' });
+  }
+  state.weather = { ...state.weather, tempC: Math.round(tempC * 10) / 10 };
+  emit();
+  res.json(state.weather);
+});
+app.post('/api/settings/ttl', (req, res) => {
+  const ttlMs = Number(req.body?.ttlMs);
+  if (!Number.isFinite(ttlMs) || ttlMs < 5000 || ttlMs > 24 * 60 * 60 * 1000) {
+    return res.status(400).json({ error: 'ttlMs must be between 5000 and 86400000' });
+  }
+  state.claimTtlMs = Math.round(ttlMs);
+  emit();
+  res.json({ claimTtlMs: state.claimTtlMs });
+});
 app.post('/api/needs', (req, res) => {
   const { shelter, item, qtyNeeded, urgency, location } = req.body;
   if (!shelter || !item || !qtyNeeded) return res.status(400).json({ error: 'shelter, item, qtyNeeded required' });
@@ -28,12 +50,14 @@ app.post('/api/stock', (req, res) => {
   state.stock.unshift(stock); emit(); res.status(201).json(stock);
 });
 app.post('/api/runs/claim', (req, res) => {
+  if (expireStaleClaims(state)) emit();
   const out = claimRun(state, { ...req.body, qty: +req.body.qty });
   if (out.error) return res.status(out.status).json(out);
   emit(); res.status(201).json(out.run);
 });
 app.post('/api/runs/:id/advance', (req, res) => {
-  const out = advanceRun(state, req.params.id, req.body.to);
+  if (expireStaleClaims(state)) emit();
+  const out = advanceRun(state, req.params.id, req.body.to, { otp: req.body.otp });
   if (out.error) return res.status(out.status).json(out);
   emit(); res.json(out.run);
 });

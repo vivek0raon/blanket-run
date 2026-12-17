@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { seed, claimRun, advanceRun, matches } from '../src/store.js';
+import { seed, claimRun, advanceRun, matches, expireStaleClaims, priorityScore } from '../src/store.js';
 
 test('second volunteer cannot claim already-reserved stock', () => {
   const s = seed();
@@ -9,16 +9,60 @@ test('second volunteer cannot claim already-reserved stock', () => {
   assert.equal(second.status, 400); // need already fully covered by claim qty cap
   assert.equal(s.stock[0].qtyAvailable, 10);
 });
-test('delivery updates need and reserved stock', () => {
+
+test('delivery requires shelter 4-digit OTP confirmation', () => {
   const s = seed();
   const { run } = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'A' });
+  assert.match(run.otp, /^\d{4}$/);
   advanceRun(s, run.id, 'picked_up');
-  advanceRun(s, run.id, 'delivered');
+
+  const noOtp = advanceRun(s, run.id, 'delivered');
+  assert.equal(noOtp.status, 403);
+  assert.equal(run.status, 'picked_up');
+
+  const badOtp = advanceRun(s, run.id, 'delivered', { otp: '0000' === run.otp ? '1111' : '0000' });
+  assert.equal(badOtp.status, 403);
+  assert.equal(s.stock[0].qtyReserved, 50);
+
+  const ok = advanceRun(s, run.id, 'delivered', { otp: run.otp });
+  assert.equal(ok.run.status, 'delivered');
   assert.equal(s.needs[0].status, 'fulfilled');
   assert.equal(s.stock[0].qtyReserved, 0);
 });
-test('high urgency need ranks first with a match', () => {
-  const m = matches(seed());
-  assert.equal(m[0].needId, 'need-1');
-  assert.equal(m[0].match.stock.id, 'stock-1');
+
+test('cold-wave temperature drop auto-boosts urgent needs', () => {
+  const s = seed();
+  // Simulate need-1 mostly covered (45/50 delivered) vs need-2 fully uncovered (0/30)
+  s.needs[0].qtyDelivered = 45;
+  s.weather.tempC = 14;
+  const warmHigh = priorityScore(s.needs[0], s);
+  const warmMed = priorityScore(s.needs[1], s);
+  assert.ok(warmMed > warmHigh, 'at 14C, fully uncovered medium outranks 90%-covered high');
+
+  s.weather.tempC = 2; // severe cold wave
+  const m = matches(s);
+  assert.equal(m[0].needId, 'need-1', 'in cold wave, urgent high need auto-rises to #1');
+  assert.equal(m[0].coldWave, true);
+  assert.ok(m[0].coldBoost > m[1].coldBoost);
+});
+
+test('expired unpicked claim auto-releases stock back to available', () => {
+  const s = seed();
+  const t0 = 1_700_000_000_000;
+  const { run } = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'NoShow', ttlMs: 60_000, now: t0 });
+  assert.equal(s.stock[0].qtyAvailable, 10);
+  assert.equal(s.stock[0].qtyReserved, 50);
+
+  assert.equal(expireStaleClaims(s, t0 + 30_000), false);
+  assert.equal(expireStaleClaims(s, t0 + 60_000), true);
+  assert.equal(run.status, 'expired');
+  assert.equal(s.stock[0].qtyAvailable, 60);
+  assert.equal(s.stock[0].qtyReserved, 0);
+
+  const pickupAfterExpiry = advanceRun(s, run.id, 'picked_up', { now: t0 + 61_000 });
+  assert.equal(pickupAfterExpiry.status, 400);
+
+  const reclaim = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'Reliable', now: t0 + 62_000 });
+  assert.ok(reclaim.run);
+  assert.equal(s.stock[0].qtyAvailable, 10);
 });
