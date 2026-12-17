@@ -39,7 +39,7 @@ export function expireStaleClaims(state, now = Date.now()) {
 // Atomic claim: in a single Node process this check-and-reserve cannot
 // interleave, so two volunteers can never reserve the same blankets.
 // (On MongoDB/DynamoDB this becomes a conditional update: qtyAvailable >= qty.)
-export function claimRun(state, { needId, stockId, qty, volunteer, ttlMs, now = Date.now(), otp }) {
+export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp }) {
   expireStaleClaims(state, now);
   const need = state.needs.find(n => n.id === needId);
   const stock = state.stock.find(s => s.id === stockId);
@@ -58,6 +58,7 @@ export function claimRun(state, { needId, stockId, qty, volunteer, ttlMs, now = 
     stockId,
     qty,
     volunteer: volunteer || 'Volunteer',
+    ...(volunteerId ? { volunteerId } : {}),
     status: 'claimed',
     otp: otp || generateOtp(),
     createdAt: new Date(now).toISOString(),

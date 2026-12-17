@@ -9,6 +9,7 @@ import {
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, DEFAULT_CLAIM_TTL_MS } from './store.js';
+import { DEMO_USERS, sanitizeUser } from './auth.js';
 
 const stripKeys = ({ pk, sk, ...rest }) => rest;
 const generateOtp = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -24,9 +25,19 @@ function sortByCreated(list, desc = false) {
 
 export function createMemoryRepo() {
   let state = seed();
+  const users = new Map(DEMO_USERS.map(u => [u.email.toLowerCase(), { ...u }]));
   return {
     mode: 'memory',
     async init() { return state; },
+    async listPersonas() { return DEMO_USERS.map(sanitizeUser); },
+    async findUserByEmail(email) { return users.get(String(email || '').toLowerCase()) || null; },
+    async findUserById(id) { return [...users.values()].find(u => u.id === id) || null; },
+    async createUser(user) {
+      const key = user.email.toLowerCase();
+      if (users.has(key)) return { error: 'Email already registered', status: 409 };
+      users.set(key, user);
+      return { user: sanitizeUser(user) };
+    },
     async getState(now = Date.now()) {
       const changed = memExpire(state, now);
       return { state, changed };
@@ -206,19 +217,60 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
     return { changed, state: await loadState() };
   }
 
+  const fallbackUsers = new Map(DEMO_USERS.map(u => [u.email.toLowerCase(), { ...u }]));
+
   return {
     mode: 'dynamodb',
     async init() {
       const items = await scanAll();
-      if (items.length === 0) return seedTable();
+      if (!items.some(i => i.pk === 'NEED' || i.pk === 'META')) return seedTable();
       return buildState(items);
+    },
+    async listPersonas() { return DEMO_USERS.map(sanitizeUser); },
+    async findUserByEmail(email) {
+      const key = String(email || '').toLowerCase();
+      try {
+        const res = await db.send(new GetCommand({ TableName: tableName, Key: { pk: 'USER', sk: key } }));
+        if (res.Item) return stripKeys(res.Item);
+      } catch (err) {
+        console.warn('DynamoDB user lookup fallback:', err.message);
+      }
+      return fallbackUsers.get(key) || null;
+    },
+    async findUserById(id) {
+      const demo = [...fallbackUsers.values()].find(u => u.id === id);
+      if (demo) return demo;
+      try {
+        const items = await scanAll();
+        const found = items.find(i => i.pk === 'USER' && i.id === id);
+        if (found) return stripKeys(found);
+      } catch (err) {
+        console.warn('DynamoDB user-by-id fallback:', err.message);
+      }
+      return null;
+    },
+    async createUser(user) {
+      const key = user.email.toLowerCase();
+      if (fallbackUsers.has(key)) return { error: 'Email already registered', status: 409 };
+      fallbackUsers.set(key, user);
+      try {
+        await db.send(new PutCommand({
+          TableName: tableName,
+          Item: { pk: 'USER', sk: key, ...user },
+          ConditionExpression: 'attribute_not_exists(pk)',
+        }));
+      } catch (err) {
+        if (err.name === 'ConditionalCheckFailedException') return { error: 'Email already registered', status: 409 };
+        console.warn('DynamoDB createUser fallback to memory:', err.message);
+      }
+      return { user: sanitizeUser(user) };
     },
     async getState(now = Date.now()) {
       const { changed, state } = await expireStale(now);
       return { state, changed };
     },
     async reset() {
-      const items = await scanAll();
+      const items = (await scanAll()).filter(i => i.pk !== 'USER');
       if (items.length > 0) {
         await batchWrite(items.map(i => ({ DeleteRequest: { Key: { pk: i.pk, sk: i.sk } } })));
       }
@@ -280,7 +332,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       }));
       return { stock, state: await loadState() };
     },
-    async claimRun({ needId, stockId, qty, volunteer, ttlMs, now = Date.now(), otp }) {
+    async claimRun({ needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp }) {
       const { changed: expiredChanged } = await expireStale(now);
       const [{ Item: need }, { Item: stock }, { Item: meta }] = await Promise.all([
         db.send(new GetCommand({ TableName: tableName, Key: { pk: 'NEED', sk: needId } })),
@@ -300,6 +352,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         stockId,
         qty,
         volunteer: volunteer || 'Volunteer',
+        ...(volunteerId ? { volunteerId } : {}),
         status: 'claimed',
         otp: otp || generateOtp(),
         createdAt: new Date(now).toISOString(),
