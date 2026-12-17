@@ -44,3 +44,21 @@ export function advanceRun(state, runId, to) {
   }
   return { run };
 }
+
+// Priority: urgency dominates, then how uncovered the need is.
+export function priorityScore(need, state) {
+  const urgency = { high: 100, medium: 60, low: 30 }[need.urgency] ?? 50;
+  const inFlight = state.runs.filter(r => r.needId === need.id && r.status !== 'delivered').reduce((a, r) => a + r.qty, 0);
+  const uncovered = Math.max(0, need.qtyNeeded - need.qtyDelivered - inFlight);
+  return urgency + Math.round(50 * uncovered / Math.max(1, need.qtyNeeded));
+}
+export function bestMatch(need, state) {
+  return state.stock.filter(s => s.item === need.item && s.qtyAvailable > 0)
+    .map(s => ({ stock: s, score: (s.location && need.location && s.location.toLowerCase() === need.location.toLowerCase() ? 40 : 0) + Math.min(40, s.qtyAvailable) }))
+    .sort((a, b) => b.score - a.score)[0] || null;
+}
+export function matches(state) {
+  return state.needs.filter(n => n.status === 'open')
+    .map(n => ({ needId: n.id, priority: priorityScore(n, state), match: bestMatch(n, state) }))
+    .sort((a, b) => b.priority - a.priority);
+}

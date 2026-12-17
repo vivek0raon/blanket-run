@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { seed, claimRun, advanceRun } from '../src/store.js';
+import { seed, claimRun, advanceRun, matches } from '../src/store.js';
 
 test('second volunteer cannot claim already-reserved stock', () => {
   const s = seed();
@@ -16,4 +16,9 @@ test('delivery updates need and reserved stock', () => {
   advanceRun(s, run.id, 'delivered');
   assert.equal(s.needs[0].status, 'fulfilled');
   assert.equal(s.stock[0].qtyReserved, 0);
+});
+test('high urgency need ranks first with a match', () => {
+  const m = matches(seed());
+  assert.equal(m[0].needId, 'need-1');
+  assert.equal(m[0].match.stock.id, 'stock-1');
 });

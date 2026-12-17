@@ -5,12 +5,13 @@ const api = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Ty
   .then(async r => { const d = await r.json(); if (!r.ok) throw new Error(d.error); return d; });
 
 export default function App() {
+  const [matchMap, setMatchMap] = useState({});
   const [state, setState] = useState({ needs: [], stock: [], runs: [] });
   const [msg, setMsg] = useState('');
   const [volunteer, setVolunteer] = useState('Vivek');
   const [needForm, setNeedForm] = useState({shelter:'',item:'blankets',qtyNeeded:20,urgency:'high',location:''});
   const [stockForm, setStockForm] = useState({point:'',item:'blankets',qtyAvailable:20,location:''});
-  useEffect(() => { const s = io(); s.on('state', setState); return () => s.close(); }, []);
+  useEffect(() => { const s = io(); s.on('state', st => { setState(st); fetch('/api/matches').then(r=>r.json()).then(m=>setMatchMap(Object.fromEntries(m.map(x=>[x.needId,x])))).catch(()=>{}); }); return () => s.close(); }, []);
   const act = async fn => { try { await fn(); setMsg(''); } catch (e) { setMsg(e.message); } };
   const claim = need => {
     const stock = state.stock.find(s => s.item === need.item && s.qtyAvailable > 0);
@@ -42,10 +43,11 @@ export default function App() {
         <input placeholder="Location" value={stockForm.location} onChange={e=>setStockForm({...stockForm,location:e.target.value})}/>
         <button>Add stock</button></form></section>
       <section><h2>Shelter needs</h2><div className="grid">
-        {state.needs.map(n => <article key={n.id}><h3>{n.shelter}</h3>
+        {[...state.needs].sort((a,b)=>(matchMap[b.id]?.priority||0)-(matchMap[a.id]?.priority||0)).map(n => <article key={n.id}><h3>{n.shelter}</h3>
           <p>{n.qtyDelivered}/{n.qtyNeeded} {n.item} delivered · {n.urgency} urgency · {n.location}</p>
           <progress value={n.qtyDelivered} max={n.qtyNeeded} />
-          <p>Status: <b>{n.status}</b></p>
+          <p>Status: <b>{n.status}</b> {matchMap[n.id] && <span className="badge">Priority {matchMap[n.id].priority}</span>}</p>
+          {matchMap[n.id]?.match && <p>Best match: <b>{matchMap[n.id].match.stock.point}</b> ({matchMap[n.id].match.stock.qtyAvailable} available)</p>}
           {n.status==='open' && <p>{state.stock.filter(s=>s.item===n.item).reduce((a,s)=>a+s.qtyAvailable,0)} {n.item} available nearby</p>}
           {n.status === 'open' && <button onClick={() => claim(n)}>Claim this run</button>}
         </article>)}
@@ -61,6 +63,10 @@ export default function App() {
           {r.status === 'claimed' && <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }))}>Picked up</button>}
           {r.status === 'picked_up' && <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'delivered' }))}>Delivered</button>}
         </article>)}
+      </section>
+      <section><h2>Volunteer leaderboard</h2>
+        {Object.entries(state.runs.filter(r=>r.status==='delivered').reduce((a,r)=>{a[r.volunteer]=(a[r.volunteer]||0)+r.qty;return a;},{})).sort((a,b)=>b[1]-a[1]).map(([name,qty])=><article key={name} className="run"><span>{name}</span><b>{qty} items delivered</b></article>)}
+        {state.runs.every(r=>r.status!=='delivered') && <p>Deliver a run to appear here.</p>}
       </section>
       <footer>Built for Winter Hacks · React + Node/Express + Socket.io · deployed on AWS EC2</footer>
     </main>

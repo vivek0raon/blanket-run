@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import { seed, claimRun, advanceRun } from './store.js';
+import { seed, claimRun, advanceRun, matches } from './store.js';
 
 const app = express();
 app.use(cors()); app.use(express.json());
@@ -12,6 +12,7 @@ let state = seed();
 const emit = () => io.emit('state', state);
 
 app.get('/api/health', (_, res) => res.json({ ok: true, service: 'blanket-run' }));
+app.get('/api/matches', (_, res) => res.json(matches(state)));
 app.get('/api/state', (_, res) => res.json(state));
 app.post('/api/reset', (_, res) => { state = seed(); emit(); res.json(state); });
 app.post('/api/needs', (req, res) => {
