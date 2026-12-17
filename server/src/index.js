@@ -5,7 +5,7 @@ import { Server } from 'socket.io';
 import { seed, claimRun, advanceRun, matches } from './store.js';
 
 const app = express();
-app.use(cors()); app.use(express.json());
+app.use(cors()); app.use(express.json({ limit: '4mb' }));
 const http = createServer(app);
 const io = new Server(http, { cors: { origin: '*' } });
 let state = seed();
@@ -40,6 +40,29 @@ app.post('/api/runs/:id/advance', (req, res) => {
 import { fileURLToPath } from 'url'; import path from 'path';
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../client/dist');
 app.use(express.static(dist));
+app.post('/api/runs/:id/proof', async (req, res) => {
+  const run = state.runs.find(r => r.id === req.params.id);
+  if (!run) return res.status(404).json({ error: 'Run not found' });
+  const { image } = req.body; // data URL
+  const m = /^data:(image\/(png|jpeg|webp));base64,(.+)$/.exec(image || '');
+  if (!m) return res.status(400).json({ error: 'Send a PNG/JPEG/WebP photo' });
+  const buf = Buffer.from(m[3], 'base64');
+  if (buf.length > 3 * 1024 * 1024) return res.status(400).json({ error: 'Photo over 3MB' });
+  if (process.env.S3_BUCKET) {
+    try {
+      const { S3Client, PutObjectCommand, GetObjectCommand } = await import('@aws-sdk/client-s3');
+      const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+      const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
+      const key = `proof/${run.id}-${Date.now()}.${m[2]}`;
+      await s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key, Body: buf, ContentType: m[1] }));
+      run.proofUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key }), { expiresIn: 7 * 24 * 3600 });
+      run.proofStorage = 'Amazon S3';
+    } catch (e) { return res.status(502).json({ error: 'S3 upload failed: ' + e.message }); }
+  } else {
+    run.proofUrl = image; run.proofStorage = 'local (set S3_BUCKET for S3)';
+  }
+  emit(); res.json({ proofUrl: run.proofUrl, proofStorage: run.proofStorage });
+});
 io.on('connection', s => s.emit('state', state));
 const port = process.env.PORT || 4000;
 http.listen(port, () => console.log(`Blanket Run API on :${port}`));

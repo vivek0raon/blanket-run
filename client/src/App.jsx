@@ -12,6 +12,7 @@ export default function App() {
   const [needForm, setNeedForm] = useState({shelter:'',item:'blankets',qtyNeeded:20,urgency:'high',location:''});
   const [stockForm, setStockForm] = useState({point:'',item:'blankets',qtyAvailable:20,location:''});
   useEffect(() => { const s = io(); s.on('state', st => { setState(st); fetch('/api/matches').then(r=>r.json()).then(m=>setMatchMap(Object.fromEntries(m.map(x=>[x.needId,x])))).catch(()=>{}); }); return () => s.close(); }, []);
+  const uploadProof = (run, file) => { if (!file) return; const r = new FileReader(); r.onload = () => act(() => api(`/api/runs/${run.id}/proof`, { image: r.result })); r.readAsDataURL(file); };
   const act = async fn => { try { await fn(); setMsg(''); } catch (e) { setMsg(e.message); } };
   const claim = need => {
     const stock = state.stock.find(s => s.item === need.item && s.qtyAvailable > 0);
@@ -61,6 +62,8 @@ export default function App() {
         {state.runs.map(r => <article key={r.id} className="run">
           <span>{r.volunteer}: {r.qty} items · <b>{r.status}</b></span>
           {r.status === 'claimed' && <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }))}>Picked up</button>}
+          {r.status !== 'claimed' && <label className="proof">📷 Delivery photo <input type="file" accept="image/*" onChange={e => uploadProof(r, e.target.files[0])} /></label>}
+          {r.proofUrl && <a href={r.proofUrl} target="_blank" rel="noreferrer">View proof ({r.proofStorage})</a>}
           {r.status === 'picked_up' && <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'delivered' }))}>Delivered</button>}
         </article>)}
       </section>
