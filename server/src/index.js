@@ -193,7 +193,7 @@ export async function createServerApp({ repo: customRepo, startSweeper = true } 
       volunteerId: req.user.id,
     });
     if (out.state) state = out.state;
-    if (out.expiredChanged) emit();
+    if (out.expiredChanged || out.status === 400 || out.status === 409) emit();
     if (out.error) return res.status(out.status).json({ error: out.error, status: out.status });
     emit();
     res.status(201).json(stripOtp(out.run));

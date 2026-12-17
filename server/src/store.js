@@ -13,10 +13,23 @@ export const seed = () => ({
   runs: [],
   weather: { tempC: 12, city: 'Ranchi', coldWaveThresholdC: COLD_WAVE_THRESHOLD_C },
   claimTtlMs: DEFAULT_CLAIM_TTL_MS,
+  metrics: { claimsBlocked: 0, claimsAutoReleased: 0 },
+  events: [],
 });
 
 const isActiveRun = r => r.status === 'claimed' || r.status === 'picked_up';
 const generateOtp = () => String(Math.floor(1000 + Math.random() * 9000));
+
+export function pushEvent(state, type, text, at = new Date().toISOString()) {
+  if (!state.events) state.events = [];
+  state.events.unshift({ id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, type, text, at });
+  if (state.events.length > 15) state.events.length = 15;
+}
+
+const ensureMetrics = state => {
+  if (!state.metrics) state.metrics = { claimsBlocked: 0, claimsAutoReleased: 0 };
+  return state.metrics;
+};
 
 // Auto-release claimed runs whose pickup window expired so reserved stock returns to pool.
 export function expireStaleClaims(state, now = Date.now()) {
@@ -30,6 +43,8 @@ export function expireStaleClaims(state, now = Date.now()) {
         stock.qtyReserved = Math.max(0, stock.qtyReserved - run.qty);
         stock.qtyAvailable += run.qty;
       }
+      ensureMetrics(state).claimsAutoReleased += 1;
+      pushEvent(state, 'expired', `Auto-released ${run.qty} items from ${run.volunteer} (pickup timer expired)`, new Date(now).toISOString());
       changed = true;
     }
   }
@@ -47,8 +62,16 @@ export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, 
   if (need.item !== stock.item) return { error: 'Item mismatch', status: 400 };
   const inFlight = state.runs.filter(r => r.needId === needId && isActiveRun(r)).reduce((a, r) => a + r.qty, 0);
   const remaining = need.qtyNeeded - need.qtyDelivered - inFlight;
-  if (qty <= 0 || qty > remaining) return { error: `Only ${remaining} still needed`, status: 400 };
-  if (stock.qtyAvailable < qty) return { error: `Only ${stock.qtyAvailable} available — already claimed`, status: 409 };
+  if (qty <= 0 || qty > remaining) {
+    ensureMetrics(state).claimsBlocked += 1;
+    pushEvent(state, 'blocked', `Blocked claim by ${volunteer || 'Volunteer'} (${qty} requested, ${remaining} needed)`, new Date(now).toISOString());
+    return { error: `Only ${remaining} still needed`, status: 400 };
+  }
+  if (stock.qtyAvailable < qty) {
+    ensureMetrics(state).claimsBlocked += 1;
+    pushEvent(state, 'blocked', `Blocked double-claim by ${volunteer || 'Volunteer'} (${stock.qtyAvailable} left in stock)`, new Date(now).toISOString());
+    return { error: `Only ${stock.qtyAvailable} available — already claimed`, status: 409 };
+  }
   stock.qtyAvailable -= qty;
   stock.qtyReserved += qty;
   const effectiveTtl = ttlMs ?? state.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS;
@@ -65,6 +88,7 @@ export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, 
     expiresAt: new Date(now + effectiveTtl).toISOString(),
   };
   state.runs.push(run);
+  pushEvent(state, 'claim', `${run.volunteer} claimed ${qty} ${need.item} for ${need.shelter}`, run.createdAt);
   return { run };
 }
 
@@ -86,6 +110,11 @@ export function advanceRun(state, runId, to, { otp, now = Date.now() } = {}) {
     run.deliveredAt = new Date(now).toISOString();
   }
   run.status = to;
+  if (to === 'picked_up') {
+    pushEvent(state, 'pickup', `${run.volunteer} picked up ${run.qty} items`, new Date(now).toISOString());
+  } else if (to === 'delivered') {
+    pushEvent(state, 'deliver', `${run.volunteer} delivered ${run.qty} items (OTP verified)`, run.deliveredAt);
+  }
   return { run };
 }
 

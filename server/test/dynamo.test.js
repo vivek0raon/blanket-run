@@ -57,6 +57,9 @@ function makeMockDocClient() {
     } else if (expr.includes('proofUrl = :u')) {
       next.proofUrl = vals[':u'];
       next.proofStorage = vals[':s'];
+    } else if (expr.includes('metrics = :m, events = :e')) {
+      next.metrics = vals[':m'];
+      next.events = vals[':e'];
     }
     return next;
   };
@@ -167,6 +170,8 @@ test('dynamodb repo seeds, claims atomically, verifies OTP, and expires stale cl
   assert.equal(delivered.run.status, 'delivered');
   assert.equal(delivered.state.needs.find(n => n.id === 'need-1').status, 'fulfilled');
   assert.equal(delivered.state.stock.find(s => s.id === 'stock-1').qtyReserved, 0);
+  assert.equal(delivered.state.metrics.claimsAutoReleased, 1);
+  assert.ok(delivered.state.events.length >= 4);
 });
 
 test('dynamodb repo maps conditional stock failure to 409 conflict', async () => {
@@ -189,4 +194,6 @@ test('dynamodb repo maps conditional stock failure to 409 conflict', async () =>
   forceRace = true;
   const race = await repo.claimRun({ needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'Race' });
   assert.equal(race.status, 409);
+  assert.equal(race.state.metrics.claimsBlocked, 1);
+  assert.equal(race.state.events[0].type, 'blocked');
 });

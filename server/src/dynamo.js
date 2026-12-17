@@ -8,7 +8,7 @@ import {
   BatchWriteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, DEFAULT_CLAIM_TTL_MS } from './store.js';
+import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, pushEvent, DEFAULT_CLAIM_TTL_MS, COLD_WAVE_THRESHOLD_C } from './store.js';
 import { DEMO_USERS, sanitizeUser } from './auth.js';
 
 const stripKeys = ({ pk, sk, ...rest }) => rest;
@@ -48,6 +48,7 @@ export function createMemoryRepo() {
     },
     async setWeather(tempC) {
       state.weather = { ...state.weather, tempC };
+      pushEvent(state, 'weather', `${state.weather.city || 'Ranchi'} temp set to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`);
       return state;
     },
     async setTtl(ttlMs) {
@@ -57,11 +58,13 @@ export function createMemoryRepo() {
     async addNeed({ shelter, item, qtyNeeded, urgency, location }) {
       const need = { id: `need-${Date.now()}`, shelter, item, qtyNeeded: +qtyNeeded, qtyDelivered: 0, urgency: urgency || 'medium', location: location || '', status: 'open' };
       state.needs.unshift(need);
+      pushEvent(state, 'need', `${shelter} posted need: ${need.qtyNeeded} ${item} (${need.urgency})`);
       return { need, state };
     },
     async addStock({ point, item, qtyAvailable, location }) {
       const stock = { id: `stock-${Date.now()}`, point, item, qtyAvailable: +qtyAvailable, qtyReserved: 0, location: location || '' };
       state.stock.unshift(stock);
+      pushEvent(state, 'stock', `${point} added ${stock.qtyAvailable} ${item}`);
       return { stock, state };
     },
     async claimRun(input) {
@@ -79,6 +82,7 @@ export function createMemoryRepo() {
       if (!run) return { error: 'Run not found', status: 404 };
       run.proofUrl = proofUrl;
       run.proofStorage = proofStorage;
+      pushEvent(state, 'proof', `${run.volunteer} uploaded delivery photo (${proofStorage})`);
       return { run, state };
     },
     async expireStale(now = Date.now()) {
@@ -117,7 +121,27 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       runs,
       weather: meta?.weather || defaults.weather,
       claimTtlMs: meta?.claimTtlMs ?? defaults.claimTtlMs,
+      metrics: meta?.metrics || { claimsBlocked: 0, claimsAutoReleased: 0 },
+      events: meta?.events || [],
     };
+  }
+
+  async function recordActivity({ type, text, incBlocked = 0, incAutoReleased = 0 }) {
+    const { Item: meta } = await db.send(new GetCommand({ TableName: tableName, Key: { pk: 'META', sk: 'CONFIG' } }));
+    const metrics = {
+      claimsBlocked: (meta?.metrics?.claimsBlocked || 0) + incBlocked,
+      claimsAutoReleased: (meta?.metrics?.claimsAutoReleased || 0) + incAutoReleased,
+    };
+    const events = [
+      ...(text ? [{ id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, type, text, at: new Date().toISOString() }] : []),
+      ...(meta?.events || []),
+    ].slice(0, 15);
+    await db.send(new UpdateCommand({
+      TableName: tableName,
+      Key: { pk: 'META', sk: 'CONFIG' },
+      UpdateExpression: 'SET metrics = :m, events = :e',
+      ExpressionAttributeValues: { ':m': metrics, ':e': events },
+    }));
   }
 
   async function batchWrite(requests) {
@@ -158,7 +182,14 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       })),
       {
         PutRequest: {
-          Item: { pk: 'META', sk: 'CONFIG', weather: s.weather, claimTtlMs: s.claimTtlMs },
+          Item: {
+            pk: 'META',
+            sk: 'CONFIG',
+            weather: s.weather,
+            claimTtlMs: s.claimTtlMs,
+            metrics: { claimsBlocked: 0, claimsAutoReleased: 0 },
+            events: [],
+          },
         },
       },
     ];
@@ -209,6 +240,11 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
             },
           ],
         }));
+        await recordActivity({
+          type: 'expired',
+          text: `Auto-released ${run.qty} items from ${run.volunteer} (pickup timer expired)`,
+          incAutoReleased: 1,
+        });
         changed = true;
       } catch (err) {
         if (err.name !== 'TransactionCanceledException') throw err;
@@ -285,6 +321,10 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         UpdateExpression: 'SET weather = :w, claimTtlMs = if_not_exists(claimTtlMs, :ttl)',
         ExpressionAttributeValues: { ':w': weather, ':ttl': DEFAULT_CLAIM_TTL_MS },
       }));
+      await recordActivity({
+        type: 'weather',
+        text: `${weather.city || 'Ranchi'} temp set to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`,
+      });
       return loadState();
     },
     async setTtl(ttlMs) {
@@ -314,6 +354,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         TableName: tableName,
         Item: { pk: 'NEED', sk: need.id, ...need, qtyInFlight: 0, qtyRemaining: qty },
       }));
+      await recordActivity({ type: 'need', text: `${shelter} posted need: ${qty} ${item} (${need.urgency})` });
       return { need, state: await loadState() };
     },
     async addStock({ point, item, qtyAvailable, location }) {
@@ -330,6 +371,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         TableName: tableName,
         Item: { pk: 'STOCK', sk: stock.id, ...stock },
       }));
+      await recordActivity({ type: 'stock', text: `${point} added ${stock.qtyAvailable} ${item}` });
       return { stock, state: await loadState() };
     },
     async claimRun({ needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp }) {
@@ -342,8 +384,14 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       if (!need || !stock) return { error: 'Need or stock not found', status: 404, expiredChanged };
       if (need.item !== stock.item) return { error: 'Item mismatch', status: 400, expiredChanged };
       const remaining = need.qtyRemaining ?? Math.max(0, need.qtyNeeded - need.qtyDelivered - (need.qtyInFlight || 0));
-      if (qty <= 0 || qty > remaining) return { error: `Only ${remaining} still needed`, status: 400, expiredChanged };
-      if (stock.qtyAvailable < qty) return { error: `Only ${stock.qtyAvailable} available — already claimed`, status: 409, expiredChanged };
+      if (qty <= 0 || qty > remaining) {
+        await recordActivity({ type: 'blocked', text: `Blocked claim by ${volunteer || 'Volunteer'} (${qty} requested, ${remaining} needed)`, incBlocked: 1 });
+        return { error: `Only ${remaining} still needed`, status: 400, expiredChanged, state: await loadState() };
+      }
+      if (stock.qtyAvailable < qty) {
+        await recordActivity({ type: 'blocked', text: `Blocked double-claim by ${volunteer || 'Volunteer'} (${stock.qtyAvailable} left in stock)`, incBlocked: 1 });
+        return { error: `Only ${stock.qtyAvailable} available — already claimed`, status: 409, expiredChanged, state: await loadState() };
+      }
 
       const effectiveTtl = ttlMs ?? meta?.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS;
       const run = {
@@ -394,13 +442,15 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       } catch (err) {
         if (err.name === 'TransactionCanceledException') {
           const reasons = err.CancellationReasons || [];
+          await recordActivity({ type: 'blocked', text: `Blocked concurrent double-claim by ${run.volunteer}`, incBlocked: 1 });
           if (reasons[0]?.Code === 'ConditionalCheckFailed') {
-            return { error: 'Stock already claimed by another volunteer', status: 409, expiredChanged };
+            return { error: 'Stock already claimed by another volunteer', status: 409, expiredChanged, state: await loadState() };
           }
-          return { error: 'Need already covered or closed', status: 400, expiredChanged };
+          return { error: 'Need already covered or closed', status: 400, expiredChanged, state: await loadState() };
         }
         throw err;
       }
+      await recordActivity({ type: 'claim', text: `${run.volunteer} claimed ${qty} ${need.item} for ${need.shelter}` });
       return { run, state: await loadState(), expiredChanged };
     },
     async advanceRun(runId, to, { otp, now = Date.now() } = {}) {
@@ -428,6 +478,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
           }
           throw err;
         }
+        await recordActivity({ type: 'pickup', text: `${run.volunteer} picked up ${run.qty} items` });
         return { run: { ...stripKeys(run), status: 'picked_up' }, state: await loadState(), expiredChanged };
       }
 
@@ -478,6 +529,7 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         }
         throw err;
       }
+      await recordActivity({ type: 'deliver', text: `${run.volunteer} delivered ${run.qty} items (OTP verified)` });
       return { run: { ...stripKeys(run), status: 'delivered', deliveredAt }, state: await loadState(), expiredChanged };
     },
     async setProof(runId, { proofUrl, proofStorage }) {
@@ -490,7 +542,9 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
           ExpressionAttributeValues: { ':u': proofUrl, ':s': proofStorage },
           ReturnValues: 'ALL_NEW',
         }));
-        return { run: stripKeys(res.Attributes), state: await loadState() };
+        const run = stripKeys(res.Attributes);
+        await recordActivity({ type: 'proof', text: `${run.volunteer} uploaded delivery photo (${proofStorage})` });
+        return { run, state: await loadState() };
       } catch (err) {
         if (err.name === 'ConditionalCheckFailedException') return { error: 'Run not found', status: 404 };
         throw err;

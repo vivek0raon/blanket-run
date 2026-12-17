@@ -31,7 +31,7 @@ export default function App() {
   const [authTab, setAuthTab] = useState('login');
   const [authForm, setAuthForm] = useState({ name: '', email: '', password: '', role: 'volunteer', orgName: '', location: 'Ranchi' });
   const [matchMap, setMatchMap] = useState({});
-  const [state, setState] = useState({ needs: [], stock: [], runs: [], weather: { tempC: 12, city: 'Ranchi', coldWaveThresholdC: 8 }, claimTtlMs: 900000 });
+  const [state, setState] = useState({ needs: [], stock: [], runs: [], weather: { tempC: 12, city: 'Ranchi', coldWaveThresholdC: 8 }, claimTtlMs: 900000, metrics: { claimsBlocked: 0, claimsAutoReleased: 0 }, events: [] });
   const [msg, setMsg] = useState('');
   const [otpInputs, setOtpInputs] = useState({});
   const [now, setNow] = useState(Date.now());
@@ -246,6 +246,7 @@ export default function App() {
         <article><h3>{state.needs.reduce((a, n) => a + n.qtyDelivered, 0)}</h3><p>items delivered</p></article>
         <article><h3>{state.stock.reduce((a, s) => a + s.qtyAvailable, 0)}</h3><p>items in stock</p></article>
         <article><h3>{state.runs.filter(r => r.status === 'claimed' || r.status === 'picked_up').length}</h3><p>active runs</p></article>
+        <article><h3>{state.metrics?.claimsBlocked ?? 0} / {state.metrics?.claimsAutoReleased ?? 0}</h3><p>blocked / auto-released</p></article>
       </section>
 
       {user.role === 'shelter' && (
@@ -331,6 +332,16 @@ export default function App() {
             </div>
           </article>;
         })}
+      </section>
+
+      <section><h2>Live activity feed</h2>
+        {(!state.events || state.events.length === 0) && <p className="muted">Live actions (claims, blocked conflicts, OTP deliveries, auto-expiries) appear here in real time.</p>}
+        {(state.events || []).map(ev => (
+          <article key={ev.id} className="run feed-item">
+            <span><span className={`evt-tag evt-${ev.type}`}>{ev.type}</span> {ev.text}</span>
+            <span className="muted">{new Date(ev.at).toLocaleTimeString()}</span>
+          </article>
+        ))}
       </section>
 
       <section><h2>Volunteer leaderboard</h2>

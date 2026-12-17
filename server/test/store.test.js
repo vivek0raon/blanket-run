@@ -8,6 +8,8 @@ test('second volunteer cannot claim already-reserved stock', () => {
   const second = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 50, volunteer: 'B' });
   assert.equal(second.status, 400); // need already fully covered by claim qty cap
   assert.equal(s.stock[0].qtyAvailable, 10);
+  assert.equal(s.metrics.claimsBlocked, 1);
+  assert.equal(s.events[0].type, 'blocked');
 });
 
 test('delivery requires shelter 4-digit OTP confirmation', () => {
