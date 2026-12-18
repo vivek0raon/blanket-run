@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import RouteMap from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
+import CameraButton from './CameraButton.jsx';
 
 const STORAGE_KEY = 'blanket_run_token';
 const ROLE_LABEL = { volunteer: 'Volunteer', shelter: 'Shelter', hub: 'Collection Hub' };
@@ -185,39 +186,33 @@ export default function App() {
     });
   };
 
-  const uploadProof = (run, file) => {
-    if (!file) return;
-    const r = new FileReader();
-    r.onload = () => act(() => api(`/api/runs/${run.id}/proof`, { image: r.result }, token));
-    r.readAsDataURL(file);
+  const uploadProof = (run, dataUrl) => {
+    if (!dataUrl) return;
+    act(() => api(`/api/runs/${run.id}/proof`, { image: dataUrl }, token));
   };
 
-  const scanDonationPhoto = file => {
-    if (!file) return;
-    const r = new FileReader();
-    r.onload = async () => {
-      setAiScan({ loading: true, suggestion: null, labels: [], error: '' });
-      try {
-        const res = await api('/api/stock/analyze', { image: r.result }, token);
-        if (res.suggestion) {
-          setStockForm(f => ({
-            ...f,
-            item: res.suggestion.item,
-            warmth: res.suggestion.warmth,
-            size: res.suggestion.size,
-          }));
-        }
-        setAiScan({
-          loading: false,
-          suggestion: res.suggestion,
-          labels: res.labels || [],
-          error: res.suggestion ? '' : 'Could not auto-classify photo — please select fields manually.',
-        });
-      } catch (e) {
-        setAiScan({ loading: false, suggestion: null, labels: [], error: e.message });
+  const scanDonationPhoto = async dataUrl => {
+    if (!dataUrl) return;
+    setAiScan({ loading: true, suggestion: null, labels: [], error: '' });
+    try {
+      const res = await api('/api/stock/analyze', { image: dataUrl }, token);
+      if (res.suggestion) {
+        setStockForm(f => ({
+          ...f,
+          item: res.suggestion.item,
+          warmth: res.suggestion.warmth,
+          size: res.suggestion.size,
+        }));
       }
-    };
-    r.readAsDataURL(file);
+      setAiScan({
+        loading: false,
+        suggestion: res.suggestion,
+        labels: res.labels || [],
+        error: res.suggestion ? '' : 'Could not auto-classify photo — please select fields manually.',
+      });
+    } catch (e) {
+      setAiScan({ loading: false, suggestion: null, labels: [], error: e.message });
+    }
   };
 
   const claim = (need, stock, defaultQty) => {
@@ -442,11 +437,11 @@ export default function App() {
                   </button>
                 )}
                 {(isPicked || isDelivered) && (isOwner || user.role === 'shelter') && (
-                  <label className="upload-link">
-                    <Icon name="camera" size={15} />
-                    {r.proofUrl ? 'Replace photo' : 'Delivery photo'}
-                    <input type="file" accept="image/*" onChange={e => uploadProof(r, e.target.files[0])} />
-                  </label>
+                  <CameraButton
+                    cameraLabel="Camera proof"
+                    uploadLabel={r.proofUrl ? 'Replace file' : 'Upload photo'}
+                    onCapture={dataUrl => uploadProof(r, dataUrl)}
+                  />
                 )}
                 {renderProofBlock(r)}
                 {isPicked && isOwner && (
@@ -850,11 +845,12 @@ export default function App() {
                   <h3>Add donated stock</h3>
                   <p className="muted">Optional: scan a donated blanket/jacket with AI to pre-fill type, warmth & size — you review before adding.</p>
                 </div>
-                <label className="upload-link">
-                  <Icon name="camera" size={15} />
-                  {aiScan.loading ? 'Scanning...' : 'Scan item with AI'}
-                  <input type="file" accept="image/*" onChange={e => scanDonationPhoto(e.target.files[0])} />
-                </label>
+                <CameraButton
+                  cameraLabel={aiScan.loading ? 'Scanning...' : 'Camera scan'}
+                  uploadLabel={aiScan.loading ? 'Scanning...' : 'Upload image'}
+                  disabled={aiScan.loading}
+                  onCapture={scanDonationPhoto}
+                />
               </div>
 
               {aiScan.suggestion && (
