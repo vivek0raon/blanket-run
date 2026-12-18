@@ -230,6 +230,25 @@ export const dict = {
     toastClaimed: 'Claimed {qty} {item}',
     toastPickedUp: 'Pickup confirmed',
     toastDelivered: 'Delivery verified and completed',
+
+    // Impact Share Card
+    shareImpact: "Share tonight's impact",
+    impactTonightIn: 'Tonight in {city}',
+    impactItemsDelivered: 'Items delivered',
+    impactSheltersServed: 'Shelters served',
+    impactDoubleBlocked: 'Double-claims blocked',
+    impactAutoReleased: 'Claims auto-released',
+    impactWinterNight: 'Winter night · {temp}°C',
+    impactFooterBrand: 'Raahat — Winter Relief Dispatch',
+    impactSummary:
+      'Tonight Raahat delivered {items} items to {shelters} {shelterWord} in {city}. {blocked} double-claims blocked, {released} no-show auto-released. {url}',
+    impactShelterOne: 'shelter',
+    impactShelterMany: 'shelters',
+    btnDownloadPng: 'Download PNG',
+    btnPngSaved: '✓ PNG downloaded',
+    btnCopySummary: 'Copy text summary',
+    btnSummaryCopied: '✓ Copied',
+    btnShareWhatsapp: 'WhatsApp share',
   },
 
   hi: {
@@ -461,6 +480,25 @@ export const dict = {
     toastClaimed: '{qty} {item} का दावा किया गया',
     toastPickedUp: 'पिकअप की पुष्टि हुई',
     toastDelivered: 'डिलीवरी सत्यापित और पूर्ण हुई',
+
+    // Impact Share Card
+    shareImpact: 'आज रात का प्रभाव साझा करें',
+    impactTonightIn: 'आज रात {city} में',
+    impactItemsDelivered: 'सामान पहुंचाया',
+    impactSheltersServed: 'आश्रय गृहों तक मदद',
+    impactDoubleBlocked: 'दोहरे दावे रोके गए',
+    impactAutoReleased: 'समय पर मुक्त दावे',
+    impactWinterNight: 'सर्द रात · {temp}°C',
+    impactFooterBrand: 'राहत — शीतकालीन सहायता डिस्पैच',
+    impactSummary:
+      'आज रात राहत ने {city} के {shelters} {shelterWord} तक {items} शीतकालीन सामग्री पहुंचाई। {blocked} दोहरे दावे रोके गए, {released} दावे स्वतः मुक्त किए गए। {url}',
+    impactShelterOne: 'आश्रय गृह',
+    impactShelterMany: 'आश्रय गृहों',
+    btnDownloadPng: 'PNG डाउनलोड करें',
+    btnPngSaved: '✓ PNG डाउनलोड हुआ',
+    btnCopySummary: 'सारांश कॉपी करें',
+    btnSummaryCopied: '✓ कॉपी हुआ',
+    btnShareWhatsapp: 'WhatsApp पर साझा करें',
   },
 };
 

@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import RouteMap from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
 import CameraButton from './CameraButton.jsx';
+import ImpactShareModal from './ImpactShareModal.jsx';
 import { t, getSavedLang, saveLang } from './i18n.js';
 
 const STORAGE_KEY = 'blanket_run_token';
@@ -85,6 +86,7 @@ const Icon = ({ name, size = 18 }) => {
   if (name === 'network') return <svg {...props}><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>;
   if (name === 'sliders') return <svg {...props}><line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" /><line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" /><line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" /><line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" /></svg>;
   if (name === 'camera') return <svg {...props}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>;
+  if (name === 'share') return <svg {...props}><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" /></svg>;
   return <svg {...props}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>;
 };
 
@@ -101,6 +103,7 @@ export default function App() {
   const [health, setHealth] = useState({ db: 'memory' });
   const [tab, setTab] = useState('workspace');
   const [showControls, setShowControls] = useState(false);
+  const [showImpact, setShowImpact] = useState(false);
   const [authTab, setAuthTab] = useState('login');
   const [authForm, setAuthForm] = useState({ name: '', email: '', password: '', role: 'volunteer', orgName: '', location: 'Ranchi' });
   const [matchMap, setMatchMap] = useState({});
@@ -632,9 +635,14 @@ export default function App() {
                 <h1 className="hero-title">{t('deskHeading', lang, { role: tEnum('role', user.role, lang) })}</h1>
                 <p className="muted">{user.orgName || t('deskSubtitle', lang)}</p>
               </div>
-              <button className="secondary" onClick={() => setShowControls(s => !s)}>
-                <Icon name="sliders" size={15} /> {showControls ? t('hideControls', lang) : t('demoControls', lang)}
-              </button>
+              <div className="btn-group">
+                <button type="button" className="dark impact-open-btn" onClick={() => setShowImpact(true)}>
+                  <Icon name="share" size={15} /> {t('shareImpact', lang)}
+                </button>
+                <button type="button" className="secondary" onClick={() => setShowControls(s => !s)}>
+                  <Icon name="sliders" size={15} /> {showControls ? t('hideControls', lang) : t('demoControls', lang)}
+                </button>
+              </div>
             </div>
             <div className="hero-metrics">
               <div>
@@ -1123,6 +1131,13 @@ export default function App() {
           <span>{t('navDemo', lang)}</span>
         </button>
       </nav>
+
+      <ImpactShareModal
+        open={showImpact}
+        onClose={() => setShowImpact(false)}
+        state={state}
+        lang={lang}
+      />
     </div>
   );
 }
