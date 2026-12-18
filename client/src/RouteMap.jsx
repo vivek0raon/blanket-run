@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from './i18n.js';
 
 const KNOWN_PLACES = [
   { keys: ['ranchi station', 'station'], lat: 23.3556, lng: 85.3340, short: 'Ranchi Station' },
@@ -65,7 +66,7 @@ function projectPair(orig, dest) {
   return { dPt: proj(dest), oPt: orig ? proj(orig) : null };
 }
 
-export default function RouteMap({ shelterName, shelterLocation, shelterLat, shelterLng, pickupName, pickupLocation, pickupLat, pickupLng }) {
+export default function RouteMap({ shelterName, shelterLocation, shelterLat, shelterLng, pickupName, pickupLocation, pickupLat, pickupLng, lang = 'en' }) {
   const dest = resolveCoords(shelterName, shelterLocation, shelterLat, shelterLng, 1);
   const orig = pickupName ? resolveCoords(pickupName, pickupLocation, pickupLat, pickupLng, 3) : null;
   const { dPt, oPt } = projectPair(orig, dest);
@@ -150,7 +151,7 @@ export default function RouteMap({ shelterName, shelterLocation, shelterLat, she
           {km ? `${km.toFixed(1)} km · ~${mins}m` : `${dest.lat.toFixed(3)}°N, ${dest.lng.toFixed(3)}°E`}
         </span>
         <a className="map-chip link" href={mapsUrl} target="_blank" rel="noreferrer">
-          Open OSM/Maps ↗
+          {t('openOsmMaps', lang)}
         </a>
       </div>
     </div>

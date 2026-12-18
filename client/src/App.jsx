@@ -3,9 +3,15 @@ import { io } from 'socket.io-client';
 import RouteMap from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
 import CameraButton from './CameraButton.jsx';
+import { t, getSavedLang, saveLang } from './i18n.js';
 
 const STORAGE_KEY = 'blanket_run_token';
-const ROLE_LABEL = { volunteer: 'Volunteer', shelter: 'Shelter', hub: 'Collection Hub' };
+const tEnum = (prefix, val, lang, fallback) => {
+  if (!val) return fallback ?? '';
+  const k = `${prefix}.${val}`;
+  const out = t(k, lang);
+  return out === k ? (fallback ?? val) : out;
+};
 
 const api = (path, body, token) =>
   fetch(path, {
@@ -39,24 +45,26 @@ const pct = (val, max) => Math.min(100, Math.round((val / Math.max(1, max)) * 10
 
 const VERIFIED_LABELS = new Set(['Blanket', 'Clothing', 'Apparel', 'Person', 'People', 'Bedding', 'Textile']);
 
-const renderProofBlock = r => {
+const renderProofBlock = (r, lang) => {
   if (!r?.proofUrl) return null;
   const labels = r.proofLabels || [];
   const topMatch = labels.find(l => VERIFIED_LABELS.has(l.name) && l.confidence >= 70) || labels[0];
   let badgeClass = 'ai-unavail';
-  let badgeText = 'Verification unavailable';
+  let badgeText = t('aiUnavailable', lang);
   if (r.proofVerified === true) {
     badgeClass = 'ai-verified';
-    badgeText = topMatch ? `AI verified · ${topMatch.name} ${topMatch.confidence}%` : 'AI verified';
+    badgeText = topMatch
+      ? t('aiVerifiedWithLabel', lang, { label: topMatch.name, conf: topMatch.confidence })
+      : t('aiVerified', lang);
   } else if (r.proofVerified === false) {
     badgeClass = 'ai-warn';
-    badgeText = 'AI could not verify — shelter OTP still required';
+    badgeText = t('aiCouldNotVerify', lang);
   }
   return (
     <div className="proof-block">
       <div className="proof-row">
         <a className="proof-thumb" href={r.proofUrl} target="_blank" rel="noreferrer">
-          <img src={r.proofUrl} alt="Delivery proof" />
+          <img src={r.proofUrl} alt={t('deliveryProofAlt', lang)} />
           <span>{r.proofStorage}</span>
         </a>
         <span className={`tag ${badgeClass}`}>{badgeText}</span>
@@ -82,6 +90,12 @@ const Icon = ({ name, size = 18 }) => {
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(STORAGE_KEY) || '');
+  const [lang, setLang] = useState(getSavedLang);
+  const toggleLang = () => setLang(cur => {
+    const next = cur === 'hi' ? 'en' : 'hi';
+    saveLang(next);
+    return next;
+  });
   const [user, setUser] = useState(null);
   const [personas, setPersonas] = useState([]);
   const [health, setHealth] = useState({ db: 'memory' });
@@ -200,13 +214,16 @@ export default function App() {
   const submitNeed = async e => {
     e.preventDefault();
     if (!needForm.qtyNeeded || Number(needForm.qtyNeeded) <= 0) {
-      return setMsg('Enter a quantity of at least 1');
+      return setMsg(t('errMinQty', lang));
     }
     setFormState(s => ({ ...s, need: 'saving', needNote: '' }));
     try {
       const created = await api('/api/needs', needForm, token);
       setMsg('');
-      const note = `Posted request for ${created.qtyNeeded} ${created.item}`;
+      const note = t('toastNeedAdded', lang, {
+        qty: created.qtyNeeded,
+        item: tEnum('item', created.item, lang).toLowerCase(),
+      });
       setFormState(s => ({ ...s, need: 'saved', needNote: note }));
       flashToast(note);
       setNeedForm(f => ({ ...f, item: 'blankets', qtyNeeded: '', urgency: 'high', minWarmth: 'heavy', size: 'single' }));
@@ -220,13 +237,18 @@ export default function App() {
   const submitStock = async e => {
     e.preventDefault();
     if (!stockForm.qtyAvailable || Number(stockForm.qtyAvailable) <= 0) {
-      return setMsg('Enter a quantity of at least 1');
+      return setMsg(t('errMinQty', lang));
     }
     setFormState(s => ({ ...s, stock: 'saving', stockNote: '' }));
     try {
       const created = await api('/api/stock', stockForm, token);
       setMsg('');
-      const note = `Added ${created.qtyAvailable} ${created.warmth || ''} ${created.item} to ${created.point}`.replace(/\s+/g, ' ');
+      const note = t('toastStockAdded', lang, {
+        qty: created.qtyAvailable,
+        warmth: created.warmth ? tEnum('warmth', created.warmth, lang).toLowerCase() : '',
+        item: tEnum('item', created.item, lang).toLowerCase(),
+        point: created.point,
+      }).replace(/\s+/g, ' ');
       setFormState(s => ({ ...s, stock: 'saved', stockNote: note }));
       flashToast(note);
       setAiScan({ loading: false, suggestion: null, labels: [], error: '' });
@@ -249,7 +271,7 @@ export default function App() {
 
   const uploadProof = (run, dataUrl) => {
     if (!dataUrl) return;
-    act(() => api(`/api/runs/${run.id}/proof`, { image: dataUrl }, token), 'Delivery proof uploaded');
+    act(() => api(`/api/runs/${run.id}/proof`, { image: dataUrl }, token), t('toastProofUploaded', lang));
   };
 
   const scanDonationPhoto = async dataUrl => {
@@ -269,7 +291,7 @@ export default function App() {
         loading: false,
         suggestion: res.suggestion,
         labels: res.labels || [],
-        error: res.suggestion ? '' : 'Could not auto-classify photo — please select fields manually.',
+        error: res.suggestion ? '' : t('errAutoClassify', lang),
       });
     } catch (e) {
       setAiScan({ loading: false, suggestion: null, labels: [], error: e.message });
@@ -277,10 +299,13 @@ export default function App() {
   };
 
   const claim = (need, stock, defaultQty) => {
-    if (!stock) return setMsg(`No compatible ${need.item} available in stock`);
+    if (!stock) return setMsg(t('errNoStock', lang, { item: tEnum('item', need.item, lang).toLowerCase() }));
     const qty = Number(claimQtys[need.id] ?? defaultQty);
-    if (!Number.isFinite(qty) || qty <= 0) return setMsg('Enter a valid quantity');
-    act(() => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token), `Claimed ${qty} ${need.item}`);
+    if (!Number.isFinite(qty) || qty <= 0) return setMsg(t('errValidQty', lang));
+    act(
+      () => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token),
+      t('toastClaimed', lang, { qty, item: tEnum('item', need.item, lang).toLowerCase() })
+    );
   };
 
   const deliverWithOtp = run => {
@@ -288,7 +313,7 @@ export default function App() {
     act(async () => {
       await api(`/api/runs/${run.id}/advance`, { to: 'delivered', otp }, token);
       setOtpInputs(prev => ({ ...prev, [run.id]: '' }));
-    }, 'Delivery verified and completed');
+    }, t('toastDelivered', lang));
   };
 
   const tempC = state.weather?.tempC ?? 12;
@@ -298,19 +323,29 @@ export default function App() {
   if (!user) {
     return (
       <div className="auth-wrap">
+        <div className="auth-topbar">
+          <button
+            type="button"
+            className="lang-toggle"
+            onClick={toggleLang}
+            aria-label={t('toggleAria', lang)}
+          >
+            {t('toggleLabel', lang)}
+          </button>
+        </div>
         <div className="hero-card">
           <div className="hero-art">
             <div className="hero-top-pills">
               <span className={`glass-pill ${coldWave ? 'cold' : ''}`}>{state.weather?.city || 'Ranchi'} · {tempC}°C</span>
-              <span className="glass-pill"><span className="dot-live" /> {health.db === 'dynamodb' ? 'AWS DynamoDB' : 'Live Sync'}</span>
+              <span className="glass-pill"><span className="dot-live" /> {health.db === 'dynamodb' ? t('awsDynamo', lang) : t('liveSync', lang)}</span>
             </div>
             <div className="route-pin start"><span className="pin-dot orange" /> BIT Mesra Hub</div>
             <div className="route-pin end"><span className="pin-dot pine" /> Ranchi Night Shelter</div>
           </div>
           <div className="hero-body">
-            <h1 className="hero-title">Raahat</h1>
+            <h1 className="hero-title">{t('brandName', lang)}</h1>
             <p className="muted" style={{ marginTop: 6, maxWidth: 580 }}>
-              Winter Relief Dispatch — connecting donation hubs to night shelters in real time with atomic claim locks, pickup timers, cold-wave priority, and shelter arrival OTPs.
+              {t('heroTagline', lang)}
             </p>
           </div>
         </div>
@@ -320,8 +355,8 @@ export default function App() {
 
         <div className="auth-cols">
           <section className="card">
-            <h3>Quick demo access</h3>
-            <p className="muted" style={{ marginBottom: 12 }}>Jump straight into any role — no password typing.</p>
+            <h3>{t('quickDemoAccess', lang)}</h3>
+            <p className="muted" style={{ marginBottom: 12 }}>{t('quickDemoDesc', lang)}</p>
             <div className="stack">
               {personas.map(p => (
                 <button key={p.id} className="persona-btn" onClick={() => loginDemo(p.id)}>
@@ -329,10 +364,10 @@ export default function App() {
                     <span className="avatar">{p.name.slice(0, 1).toUpperCase()}</span>
                     <div>
                       <strong>{p.name}</strong>
-                      <span className="persona-sub">{p.orgName || `${p.location || 'Ranchi'} · Deliver winter supplies`}</span>
+                      <span className="persona-sub">{p.orgName || `${p.location || 'Ranchi'} · ${t('deliverWinterSupplies', lang)}`}</span>
                     </div>
                   </div>
-                  <span className="tag">{ROLE_LABEL[p.role] || p.role}</span>
+                  <span className="tag">{tEnum('role', p.role, lang)}</span>
                 </button>
               ))}
             </div>
@@ -340,34 +375,34 @@ export default function App() {
 
           <section className="card">
             <div className="row" style={{ marginBottom: 12 }}>
-              <h3>{authTab === 'login' ? 'Sign in' : 'Create account'}</h3>
+              <h3>{authTab === 'login' ? t('signIn', lang) : t('createAccount', lang)}</h3>
               <button type="button" className="ghost" onClick={() => setAuthTab(authTab === 'login' ? 'register' : 'login')}>
-                {authTab === 'login' ? 'Need an account?' : 'Have an account?'}
+                {authTab === 'login' ? t('needAccount', lang) : t('haveAccount', lang)}
               </button>
             </div>
             <form className="form-stack" onSubmit={submitAuth}>
               {authTab === 'register' && (
                 <>
-                  <input placeholder="Full name" required value={authForm.name} onChange={e => setAuthForm({ ...authForm, name: e.target.value })} />
+                  <input placeholder={t('fullName', lang)} required value={authForm.name} onChange={e => setAuthForm({ ...authForm, name: e.target.value })} />
                   <select value={authForm.role} onChange={e => setAuthForm({ ...authForm, role: e.target.value })}>
-                    <option value="volunteer">Volunteer — pick up & deliver runs</option>
-                    <option value="shelter">Shelter — post needs & issue arrival OTP</option>
-                    <option value="hub">Collection Hub — manage donated stock</option>
+                    <option value="volunteer">{t('roleOptVolunteer', lang)}</option>
+                    <option value="shelter">{t('roleOptShelter', lang)}</option>
+                    <option value="hub">{t('roleOptHub', lang)}</option>
                   </select>
                   {(authForm.role === 'shelter' || authForm.role === 'hub') && (
                     <input
-                      placeholder={authForm.role === 'shelter' ? 'Shelter name' : 'Collection hub name'}
+                      placeholder={authForm.role === 'shelter' ? t('shelterName', lang) : t('hubName', lang)}
                       required
                       value={authForm.orgName}
                       onChange={e => setAuthForm({ ...authForm, orgName: e.target.value })}
                     />
                   )}
-                  <input placeholder="City or area" value={authForm.location} onChange={e => setAuthForm({ ...authForm, location: e.target.value })} />
+                  <input placeholder={t('cityOrArea', lang)} value={authForm.location} onChange={e => setAuthForm({ ...authForm, location: e.target.value })} />
                 </>
               )}
-              <input type="email" placeholder="Email address" required value={authForm.email} onChange={e => setAuthForm({ ...authForm, email: e.target.value })} />
-              <input type="password" placeholder="Password" required value={authForm.password} onChange={e => setAuthForm({ ...authForm, password: e.target.value })} />
-              <button type="submit">{authTab === 'login' ? 'Sign in' : 'Create account'}</button>
+              <input type="email" placeholder={t('emailAddress', lang)} required value={authForm.email} onChange={e => setAuthForm({ ...authForm, email: e.target.value })} />
+              <input type="password" placeholder={t('password', lang)} required value={authForm.password} onChange={e => setAuthForm({ ...authForm, password: e.target.value })} />
+              <button type="submit">{authTab === 'login' ? t('signIn', lang) : t('createAccount', lang)}</button>
             </form>
           </section>
         </div>
@@ -429,11 +464,11 @@ export default function App() {
                 </defs>
               </svg>
               <div className="gauge-center">
-                <span className="gauge-tag">{isClaimed ? 'LIVE' : isPicked ? 'EN ROUTE' : r.status}</span>
+                <span className="gauge-tag">{isClaimed ? t('gaugeLive', lang) : isPicked ? t('gaugeEnRoute', lang) : tEnum('status', r.status, lang)}</span>
                 <span className="gauge-time mono">
                   {isClaimed && r.expiresAt ? formatCountdown(r.expiresAt, now) : `${r.qty}`}
                 </span>
-                <span className="muted" style={{ fontSize: 11 }}>{isClaimed ? 'left' : need?.item || 'items'}</span>
+                <span className="muted" style={{ fontSize: 11 }}>{isClaimed ? t('gaugeLeft', lang) : tEnum('item', need?.item || 'items', lang).toLowerCase()}</span>
               </div>
             </div>
           </div>
@@ -441,31 +476,32 @@ export default function App() {
           <div>
             <div className="row">
               <div>
-                <h3>{r.volunteer} · {r.qty} {need?.item || 'items'}</h3>
+                <h3>{r.volunteer} · {r.qty} {tEnum('item', need?.item || 'items', lang).toLowerCase()}</h3>
                 <p className="muted">{stock?.point || r.stockId} → {need?.shelter || r.needId}</p>
               </div>
-              <span className={`tag ${r.status}`}>{r.status.replace('_', ' ')}</span>
+              <span className={`tag ${r.status}`}>{tEnum('status', r.status, lang)}</span>
             </div>
 
             <div className="timeline-track">
               <div className={`t-step ${isClaimed ? 'current' : isPicked || isDelivered ? 'done' : ''}`}>
                 <span className="t-node">1</span>
-                <span>Claimed</span>
+                <span>{t('stepClaimed', lang)}</span>
               </div>
               <div className={`t-line ${isPicked || isDelivered ? 'done' : ''}`} />
               <div className={`t-step ${isPicked ? 'current' : isDelivered ? 'done' : ''}`}>
                 <span className="t-node">2</span>
-                <span>Picked up</span>
+                <span>{t('stepPickedUp', lang)}</span>
               </div>
               <div className={`t-line ${isDelivered ? 'done' : ''}`} />
               <div className={`t-step ${isDelivered ? 'done' : ''}`}>
                 <span className="t-node">3</span>
-                <span>OTP verified</span>
+                <span>{t('stepOtpVerified', lang)}</span>
               </div>
             </div>
 
             {(isClaimed || isPicked) && need && (
               <RouteMap
+                lang={lang}
                 shelterName={need.shelter}
                 shelterLocation={need.location}
                 shelterLat={need.lat}
@@ -478,45 +514,46 @@ export default function App() {
             )}
 
             {isPicked && user.role === 'volunteer' && (
-              <p className="muted">Ask shelter staff for their 4-digit arrival OTP when handing over supplies.</p>
+              <p className="muted">{t('askOtpHint', lang)}</p>
             )}
-            {isExpired && <p className="muted">Pickup timer expired — {r.qty} items returned to stock.</p>}
+            {isExpired && <p className="muted">{t('timerExpiredMsg', lang, { qty: r.qty })}</p>}
             {r.otp && (isClaimed || isPicked) && (
               <div className="pine-ticket">
                 <div>
-                  <div className="sub">Shelter arrival code</div>
-                  <strong>{r.volunteer} · {r.qty} {need?.item}</strong>
+                  <div className="sub">{t('shelterArrivalCode', lang)}</div>
+                  <strong>{r.volunteer} · {r.qty} {tEnum('item', need?.item, lang).toLowerCase()}</strong>
                 </div>
-                <div className="ticket-otp"><span>OTP</span><code>{r.otp}</code></div>
+                <div className="ticket-otp"><span>{t('otpLabel', lang)}</span><code>{r.otp}</code></div>
               </div>
             )}
 
             {(isClaimed || isPicked || r.proofUrl) && (
               <div className="run-actions">
                 {isClaimed && isOwner && (
-                  <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }, token), 'Pickup confirmed')}>
-                    Confirm pickup
+                  <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }, token), t('toastPickedUp', lang))}>
+                    {t('btnPickedUp', lang)}
                   </button>
                 )}
                 {(isPicked || isDelivered) && (isOwner || user.role === 'shelter') && (
                   <CameraButton
-                    cameraLabel="Camera proof"
-                    uploadLabel={r.proofUrl ? 'Replace file' : 'Upload photo'}
+                    lang={lang}
+                    cameraLabel={t('cameraProof', lang)}
+                    uploadLabel={r.proofUrl ? t('replaceFile', lang) : t('uploadPhoto', lang)}
                     onCapture={dataUrl => uploadProof(r, dataUrl)}
                   />
                 )}
-                {renderProofBlock(r)}
+                {renderProofBlock(r, lang)}
                 {isPicked && isOwner && (
                   <div className="otp-form">
                     <input
                       className="otp-field"
-                      placeholder="4-digit OTP"
+                      placeholder={t('otpPlaceholder', lang)}
                       maxLength={4}
                       inputMode="numeric"
                       value={otpInputs[r.id] || ''}
                       onChange={e => setOtpInputs(prev => ({ ...prev, [r.id]: e.target.value.replace(/\D/g, '') }))}
                     />
-                    <button onClick={() => deliverWithOtp(r)}>Complete delivery</button>
+                    <button onClick={() => deliverWithOtp(r)}>{t('btnDelivered', lang)}</button>
                   </div>
                 )}
               </div>
@@ -531,20 +568,20 @@ export default function App() {
     <div className="app-shell">
       <aside className="left-rail" aria-label="Sidebar navigation">
         <div className="rail-logo">R</div>
-        <button className={`rail-btn ${tab === 'workspace' ? 'active' : ''}`} title={`${ROLE_LABEL[user.role]} Desk`} onClick={() => setTab('workspace')}>
+        <button className={`rail-btn ${tab === 'workspace' ? 'active' : ''}`} title={t('deskHeading', lang, { role: tEnum('role', user.role, lang) })} onClick={() => setTab('workspace')}>
           <Icon name="desk" />
         </button>
-        <button className={`rail-btn ${tab === 'feed' ? 'active' : ''}`} title="Activity & Leaderboard" onClick={() => setTab('feed')}>
+        <button className={`rail-btn ${tab === 'feed' ? 'active' : ''}`} title={t('navLeaderboard', lang)} onClick={() => setTab('feed')}>
           <Icon name="feed" />
         </button>
-        <button className={`rail-btn ${tab === 'all' ? 'active' : ''}`} title="All Network" onClick={() => setTab('all')}>
+        <button className={`rail-btn ${tab === 'all' ? 'active' : ''}`} title={t('navAllNetwork', lang)} onClick={() => setTab('all')}>
           <Icon name="network" />
         </button>
-        <button className={`rail-btn ${showControls ? 'active' : ''}`} title="Demo Controls" onClick={() => setShowControls(s => !s)}>
+        <button className={`rail-btn ${showControls ? 'active' : ''}`} title={t('demoControls', lang)} onClick={() => setShowControls(s => !s)}>
           <Icon name="sliders" />
         </button>
         <div className="rail-spacer" />
-        <button className="rail-btn" title="Switch role / Sign out" onClick={logout}>
+        <button className="rail-btn" title={t('switchRoleTitle', lang)} onClick={logout}>
           <Icon name="logout" />
         </button>
       </aside>
@@ -553,16 +590,26 @@ export default function App() {
         <div className="topbar">
           <div className="mobile-brand">
             <div className="rail-logo" style={{ width: 32, height: 32, margin: 0, fontSize: 14 }}>R</div>
-            <span>Raahat</span>
+            <span>{t('brandName', lang)}</span>
           </div>
           <span className={`location-pill ${coldWave ? 'cold' : ''}`}>
             <span className="dot-live" />
-            {state.weather?.city || 'Ranchi'} · {tempC}°C{coldWave ? ' · Cold-wave priority' : ''}
+            {state.weather?.city || 'Ranchi'} · {tempC}°C{coldWave ? ` · ${t('coldWavePriority', lang)}` : ''}
           </span>
-          <div className="user-pill">
-            <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
-            <span style={{ fontSize: 13 }}><b>{user.name}</b> <span className="muted">({ROLE_LABEL[user.role]})</span></span>
-            <button className="ghost" onClick={logout}>Switch role</button>
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="lang-toggle"
+              onClick={toggleLang}
+              aria-label={t('toggleAria', lang)}
+            >
+              {t('toggleLabel', lang)}
+            </button>
+            <div className="user-pill">
+              <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
+              <span style={{ fontSize: 13 }}><b>{user.name}</b> <span className="muted">({tEnum('role', user.role, lang)})</span></span>
+              <button className="ghost" onClick={logout}>{t('switchRole', lang)}</button>
+            </div>
           </div>
         </div>
 
@@ -570,10 +617,10 @@ export default function App() {
           <div className="hero-art">
             <div className="hero-top-pills">
               <span className={`glass-pill ${coldWave ? 'cold' : ''}`}>
-                {coldWave ? `Cold-wave active · ${tempC}°C` : `Winter temp · ${tempC}°C`}
+                {coldWave ? t('coldWaveActive', lang, { temp: tempC }) : t('winterTemp', lang, { temp: tempC })}
               </span>
               <span className="glass-pill">
-                <span className="dot-live" /> {health.db === 'dynamodb' ? 'DynamoDB · S3' : 'Live Sync'}
+                <span className="dot-live" /> {health.db === 'dynamodb' ? t('dynamoS3', lang) : t('liveSync', lang)}
               </span>
             </div>
             {topMatch && <div className="route-pin start"><span className="pin-dot orange" /> {topMatch.point}</div>}
@@ -582,29 +629,29 @@ export default function App() {
           <div className="hero-body">
             <div className="hero-title-row">
               <div>
-                <h1 className="hero-title">{ROLE_LABEL[user.role]} Desk</h1>
-                <p className="muted">{user.orgName || 'Claim priority winter runs, verify pickup timers, and confirm shelter OTPs.'}</p>
+                <h1 className="hero-title">{t('deskHeading', lang, { role: tEnum('role', user.role, lang) })}</h1>
+                <p className="muted">{user.orgName || t('deskSubtitle', lang)}</p>
               </div>
               <button className="secondary" onClick={() => setShowControls(s => !s)}>
-                <Icon name="sliders" size={15} /> {showControls ? 'Hide controls' : 'Demo controls'}
+                <Icon name="sliders" size={15} /> {showControls ? t('hideControls', lang) : t('demoControls', lang)}
               </button>
             </div>
             <div className="hero-metrics">
               <div>
-                <div className="metric-val">{totalDelivered}<span>items</span></div>
-                <div className="metric-lbl">Delivered</div>
+                <div className="metric-val">{totalDelivered}<span>{t('kpiItems', lang)}</span></div>
+                <div className="metric-lbl">{t('kpiDelivered', lang)}</div>
               </div>
               <div>
-                <div className="metric-val">{totalAvailable}<span>avail</span></div>
-                <div className="metric-lbl">{totalReserved} reserved</div>
+                <div className="metric-val">{totalAvailable}<span>{t('kpiAvail', lang)}</span></div>
+                <div className="metric-lbl">{t('kpiReservedCount', lang, { n: totalReserved })}</div>
               </div>
               <div>
-                <div className="metric-val">{activeRuns.length}<span>live</span></div>
-                <div className="metric-lbl">Active runs</div>
+                <div className="metric-val">{activeRuns.length}<span>{t('kpiLive', lang)}</span></div>
+                <div className="metric-lbl">{t('kpiActiveRuns', lang)}</div>
               </div>
               <div>
                 <div className="metric-val">{state.metrics?.claimsBlocked ?? 0} / {state.metrics?.claimsAutoReleased ?? 0}</div>
-                <div className="metric-lbl">Blocked / released</div>
+                <div className="metric-lbl">{t('kpiBlockedReleased', lang)}</div>
               </div>
             </div>
           </div>
@@ -613,22 +660,22 @@ export default function App() {
         {showControls && (
           <section className="card demo-drawer">
             <div className="control-group">
-              <label>Temperature & cold-wave simulation ({tempC}°C)</label>
+              <label>{t('tempSimLabel', lang, { temp: tempC })}</label>
               <input type="range" min="-2" max="20" step="1" value={tempC} onChange={e => act(() => api('/api/weather', { tempC: Number(e.target.value) }, token))} />
               <div className="btn-group">
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 20 }, token))}>20°C Mild</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 4 }, token))}>4°C Cold wave</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 0 }, token))}>0°C Freeze</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather/live', {}, token))}>Live Ranchi</button>
+                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 20 }, token))}>{t('mild20', lang)}</button>
+                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 4 }, token))}>{t('coldWave4', lang)}</button>
+                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 0 }, token))}>{t('freeze0', lang)}</button>
+                <button className="secondary" onClick={() => act(() => api('/api/weather/live', {}, token))}>{t('liveRanchi', lang)}</button>
               </div>
             </div>
             <div className="control-group">
-              <label>Pickup expiry window ({ttlMs >= 60000 ? `${Math.round(ttlMs / 60000)} min` : `${Math.round(ttlMs / 1000)}s`})</label>
+              <label>{t('expiryWindowLabel', lang, { window: ttlMs >= 60000 ? `${Math.round(ttlMs / 60000)}m` : `${Math.round(ttlMs / 1000)}s` })}</label>
               <div className="btn-group">
-                <button className={ttlMs === 900000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 900000 }, token))}>15 min</button>
-                <button className={ttlMs === 30000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 30000 }, token))}>30s demo</button>
-                <button className={ttlMs === 10000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 10000 }, token))}>10s fast</button>
-                <button className="ghost" onClick={() => act(() => api('/api/reset', {}, token))}>Reset demo</button>
+                <button className={ttlMs === 900000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 900000 }, token))}>{t('win15m', lang)}</button>
+                <button className={ttlMs === 30000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 30000 }, token))}>{t('win30s', lang)}</button>
+                <button className={ttlMs === 10000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 10000 }, token))}>{t('win10s', lang)}</button>
+                <button className="ghost" onClick={() => act(() => api('/api/reset', {}, token))}>{t('resetDemo', lang)}</button>
               </div>
             </div>
           </section>
@@ -641,21 +688,21 @@ export default function App() {
           <>
             {myActiveRuns.length > 0 && (
               <section>
-                <h2>Your active delivery</h2>
+                <h2>{t('yourActiveDelivery', lang)}</h2>
                 <div className="stack">{myActiveRuns.map(renderLiveRun)}</div>
               </section>
             )}
 
             <section>
               <div className="row" style={{ marginBottom: 12 }}>
-                <h2 style={{ margin: 0 }}>Open shelter requests</h2>
+                <h2 style={{ margin: 0 }}>{t('openShelterRequests', lang)}</h2>
                 <div className="btn-group">
-                  <span className="muted">Capacity:</span>
+                  <span className="muted">{t('capacityLabel', lang)}</span>
                   {[
-                    { label: 'Any', cap: null },
-                    { label: 'Scooter (10)', cap: 10 },
-                    { label: 'Car (35)', cap: 35 },
-                    { label: 'Van (100)', cap: 100 },
+                    { label: t('capAny', lang), cap: null },
+                    { label: t('capScooter', lang), cap: 10 },
+                    { label: t('capCar', lang), cap: 35 },
+                    { label: t('capVan', lang), cap: 100 },
                   ].map(v => (
                     <button
                       key={v.label}
@@ -682,31 +729,32 @@ export default function App() {
                   const currentQty = claimQtys[n.id] ?? defaultQty;
                   const delivPct = pct(n.qtyDelivered, n.qtyNeeded);
                   const transitPct = Math.min(100 - delivPct, pct(inFlight, n.qtyNeeded));
+                  const itemLabel = tEnum('item', n.item, lang).toLowerCase();
 
                   return (
                     <article key={n.id} className="card">
                       <div className="row">
                         <h3>{n.shelter}</h3>
-                        <span className={`tag ${n.urgency === 'high' ? 'high' : ''}`}>{n.urgency}</span>
+                        <span className={`tag ${n.urgency === 'high' ? 'high' : ''}`}>{tEnum('urgency', n.urgency, lang)}</span>
                       </div>
                       <p className="muted" style={{ marginTop: 4 }}>
-                        {n.qtyDelivered} of {n.qtyNeeded} {n.item} delivered · {n.location}
-                        {inFlight > 0 ? ` · ${inFlight} in transit` : ''}
+                        {t('ofDelivered', lang, { delivered: n.qtyDelivered, needed: n.qtyNeeded, item: itemLabel })} · {n.location}
+                        {inFlight > 0 ? ` · ${t('inTransitCount', lang, { n: inFlight })}` : ''}
                       </p>
-                      <div className="dual-meter" title={`${delivPct}% delivered, ${transitPct}% in transit`}>
+                      <div className="dual-meter" title={`${delivPct}% / ${transitPct}%`}>
                         <div className="m-deliv" style={{ width: `${delivPct}%` }} />
                         <div className="m-transit" style={{ width: `${transitPct}%` }} />
                       </div>
                       <div className="row" style={{ gap: 6 }}>
-                        <span className="muted">Priority <b>{m?.priority ?? '—'}</b></span>
+                        <span className="muted">{t('priorityLabel', lang)} <b>{m?.priority ?? '—'}</b></span>
                         <div className="btn-group">
-                          <span className="tag">{n.minWarmth || m?.requiredWarmth || 'medium'} · {n.size || 'any'}</span>
-                          {m?.coldBoost > 0 && <span className="tag cold">Cold-wave +{m.coldBoost}</span>}
+                          <span className="tag">{tEnum('warmth', n.minWarmth || m?.requiredWarmth || 'medium', lang)} · {tEnum('size', n.size || 'any', lang)}</span>
+                          {m?.coldBoost > 0 && <span className="tag cold">{t('coldWaveBoost', lang, { boost: m.coldBoost })}</span>}
                         </div>
                       </div>
                       {n.forecast && (
                         <p className="muted" style={{ marginTop: 6 }}>
-                          Forecast: <b>24h low {n.forecast.minTemp24hC}°C</b> · Wind {n.forecast.windKmh} km/h
+                          {t('forecastLine', lang, { min: n.forecast.minTemp24hC, wind: n.forecast.windKmh })}
                         </p>
                       )}
                       {candidates.length > 1 ? (
@@ -718,18 +766,19 @@ export default function App() {
                           >
                             {candidates.map(c => (
                               <option key={c.stock.id} value={c.stock.id}>
-                                {c.stock.point} ({c.stock.warmth || 'med'} · {c.stock.size || 'std'} · {c.stock.qtyAvailable} avail{c.distanceKm != null ? ` · ${c.distanceKm} km` : ''})
+                                {c.stock.point} ({tEnum('warmth', c.stock.warmth || 'medium', lang)} · {tEnum('size', c.stock.size || 'std', lang)} · {t('availShort', lang, { n: c.stock.qtyAvailable })}{c.distanceKm != null ? ` · ${c.distanceKm} km` : ''})
                               </option>
                             ))}
                           </select>
                         </div>
                       ) : matchedStock && (
                         <p className="muted" style={{ marginTop: 8 }}>
-                          Pickup: <b>{matchedStock.point}</b> · {matchedStock.warmth || 'medium'} · {matchedStock.size || 'std'} ({matchedStock.qtyAvailable} avail)
-                          {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>Under-insulated</span>}
+                          {t('pickupLabel', lang)} <b>{matchedStock.point}</b> · {tEnum('warmth', matchedStock.warmth || 'medium', lang)} · {tEnum('size', matchedStock.size || 'std', lang)} ({t('availShort', lang, { n: matchedStock.qtyAvailable })})
+                          {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>{t('underInsulated', lang)}</span>}
                         </p>
                       )}
                       <RouteMap
+                        lang={lang}
                         shelterName={n.shelter}
                         shelterLocation={n.location}
                         shelterLat={n.lat}
@@ -751,18 +800,26 @@ export default function App() {
                               onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
                             />
                             <button onClick={() => claim(n, matchedStock, defaultQty)}>
-                              Start run · {currentQty}/{remaining}
+                              {t('btnClaim', lang)} · {currentQty}/{remaining}
                             </button>
                           </div>
                           {vehicleCap && Number(currentQty) > vehicleCap && (
                             <p className="muted" style={{ color: 'var(--coral)', marginTop: 4 }}>
-                              Exceeds selected vehicle capacity ({vehicleCap})
+                              {t('exceedsCapacity', lang, { cap: vehicleCap })}
                             </p>
                           )}
                         </>
                       )}
-                      {n.status === 'open' && remaining === 0 && <p className="muted" style={{ marginTop: 10 }}>All items claimed and en route.</p>}
-                      {n.status === 'open' && remaining > 0 && maxClaimable === 0 && <p className="muted" style={{ marginTop: 10 }}>Waiting for compatible ({n.minWarmth || 'medium'} / {n.size || 'any'}) stock of {n.item}.</p>}
+                      {n.status === 'open' && remaining === 0 && <p className="muted" style={{ marginTop: 10 }}>{t('allClaimedEnRoute', lang)}</p>}
+                      {n.status === 'open' && remaining > 0 && maxClaimable === 0 && (
+                        <p className="muted" style={{ marginTop: 10 }}>
+                          {t('waitingCompatibleStock', lang, {
+                            warmth: tEnum('warmth', n.minWarmth || 'medium', lang),
+                            size: tEnum('size', n.size || 'any', lang),
+                            item: itemLabel,
+                          })}
+                        </p>
+                      )}
                     </article>
                   );
                 })}
@@ -771,7 +828,7 @@ export default function App() {
 
             {state.runs.filter(r => r.status === 'delivered' || r.status === 'expired').length > 0 && (
               <section>
-                <h2>Completed & expired runs</h2>
+                <h2>{t('completedExpiredRuns', lang)}</h2>
                 <div className="stack">{state.runs.filter(r => r.status === 'delivered' || r.status === 'expired').map(renderLiveRun)}</div>
               </section>
             )}
@@ -781,40 +838,41 @@ export default function App() {
         {tab === 'workspace' && user.role === 'shelter' && (
           <>
             <section>
-              <h2>Incoming deliveries & arrival codes</h2>
+              <h2>{t('incomingDeliveriesTitle', lang)}</h2>
               <div className="stack">
                 {myShelterNeeds.map(n => {
                   const incoming = state.runs.filter(r => r.needId === n.id);
+                  const itemLabel = tEnum('item', n.item, lang).toLowerCase();
                   return (
                     <article key={n.id} className="card">
                       <div className="row">
                         <h3>{n.shelter}</h3>
-                        <span className="tag">{n.qtyDelivered} / {n.qtyNeeded} {n.item}</span>
+                        <span className="tag">{n.qtyDelivered} / {n.qtyNeeded} {itemLabel}</span>
                       </div>
                       <div className={`seg-meter ${n.status === 'fulfilled' ? 'done' : ''}`}>
                         <div style={{ width: `${pct(n.qtyDelivered, n.qtyNeeded)}%` }} />
                       </div>
-                      {incoming.length === 0 && <p className="muted">No volunteer has claimed this request yet.</p>}
+                      {incoming.length === 0 && <p className="muted">{t('noVolunteerYet', lang)}</p>}
                       {incoming.map(r => (
                         <div key={r.id}>
                           {(r.status === 'claimed' || r.status === 'picked_up') && r.otp ? (
                             <>
                               <div className="pine-ticket">
                                 <div>
-                                  <div className="sub">{r.status.replace('_', ' ')} {r.status === 'claimed' && r.expiresAt ? `· expires in ${formatCountdown(r.expiresAt, now)}` : ''}</div>
-                                  <strong>{r.volunteer} · {r.qty} {n.item}</strong>
+                                  <div className="sub">{tEnum('status', r.status, lang)} {r.status === 'claimed' && r.expiresAt ? `· ${t('expiresIn', lang, { time: formatCountdown(r.expiresAt, now) })}` : ''}</div>
+                                  <strong>{r.volunteer} · {r.qty} {itemLabel}</strong>
                                 </div>
                                 <div className="ticket-otp">
-                                  <span>Give volunteer on arrival</span>
+                                  <span>{t('giveVolunteerOtp', lang)}</span>
                                   <code>{r.otp}</code>
                                 </div>
                               </div>
-                              {renderProofBlock(r)}
+                              {renderProofBlock(r, lang)}
                             </>
                           ) : (
                             <div className="feed-row">
-                              <span><b>{r.volunteer}</b> · {r.qty} {n.item} <span className={`tag ${r.status}`}>{r.status}</span></span>
-                              {renderProofBlock(r)}
+                              <span><b>{r.volunteer}</b> · {r.qty} {itemLabel} <span className={`tag ${r.status}`}>{tEnum('status', r.status, lang)}</span></span>
+                              {renderProofBlock(r, lang)}
                             </div>
                           )}
                         </div>
@@ -826,43 +884,44 @@ export default function App() {
             </section>
 
             <section className="card" style={{ marginTop: 18 }}>
-              <h3 style={{ marginBottom: 10 }}>Post new supply request</h3>
+              <h3 style={{ marginBottom: 10 }}>{t('postNewNeedTitle', lang)}</h3>
               <form className="form-stack" onSubmit={submitNeed}>
                 <div className="inline-form">
-                  <input placeholder={user.orgName || 'Shelter name'} value={needForm.shelter} onChange={e => setNeedForm({ ...needForm, shelter: e.target.value })} />
+                  <input placeholder={user.orgName || t('shelterName', lang)} value={needForm.shelter} onChange={e => setNeedForm({ ...needForm, shelter: e.target.value })} />
                   <select value={needForm.item} onChange={e => setNeedForm({ ...needForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
-                    <option value="blankets">Blankets</option>
-                    <option value="jackets">Jackets</option>
-                    <option value="sweaters">Sweaters</option>
+                    <option value="blankets">{t('item.blankets', lang)}</option>
+                    <option value="jackets">{t('item.jackets', lang)}</option>
+                    <option value="sweaters">{t('item.sweaters', lang)}</option>
                   </select>
                   <select value={needForm.urgency} onChange={e => setNeedForm({ ...needForm, urgency: e.target.value })}>
-                    <option value="high">High urgency</option>
-                    <option value="medium">Medium urgency</option>
-                    <option value="low">Low urgency</option>
+                    <option value="high">{t('urgencyOptHigh', lang)}</option>
+                    <option value="medium">{t('urgencyOptMedium', lang)}</option>
+                    <option value="low">{t('urgencyOptLow', lang)}</option>
                   </select>
                   <select value={needForm.minWarmth} onChange={e => setNeedForm({ ...needForm, minWarmth: e.target.value })}>
-                    <option value="heavy">Heavy / Thermal warmth</option>
-                    <option value="medium">Medium warmth</option>
-                    <option value="light">Light / Thin</option>
+                    <option value="heavy">{t('warmthOptHeavy', lang)}</option>
+                    <option value="medium">{t('warmthOptMedium', lang)}</option>
+                    <option value="light">{t('warmthOptLight', lang)}</option>
                   </select>
                   <select value={needForm.size} onChange={e => setNeedForm({ ...needForm, size: e.target.value })}>
-                    <option value="any">Any size</option>
+                    <option value="any">{t('sizeOptAny', lang)}</option>
                     {needForm.item === 'blankets' ? (
                       <>
-                        <option value="single">Single blanket</option>
-                        <option value="double">Double / Family</option>
-                        <option value="kids">Kids blanket</option>
+                        <option value="single">{t('sizeOptSingle', lang)}</option>
+                        <option value="double">{t('sizeOptDouble', lang)}</option>
+                        <option value="kids">{t('sizeOptKidsBlanket', lang)}</option>
                       </>
                     ) : (
                       <>
-                        <option value="adult">Adult</option>
-                        <option value="kids">Kids</option>
+                        <option value="adult">{t('sizeOptAdult', lang)}</option>
+                        <option value="kids">{t('sizeOptKids', lang)}</option>
                       </>
                     )}
                   </select>
-                  <input type="number" min="1" required placeholder="Qty" value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
+                  <input type="number" min="1" required placeholder={t('qtyPlaceholder', lang)} value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
                 </div>
                 <MapLocationPicker
+                  lang={lang}
                   location={needForm.location}
                   lat={needForm.lat}
                   lng={needForm.lng}
@@ -874,7 +933,7 @@ export default function App() {
                     disabled={formState.need === 'saving'}
                     className={formState.need === 'saved' ? 'btn-saved' : ''}
                   >
-                    {formState.need === 'saving' ? 'Posting...' : formState.need === 'saved' ? '✓ Request posted' : 'Post request'}
+                    {formState.need === 'saving' ? t('btnAddingNeed', lang) : formState.need === 'saved' ? t('btnNeedAdded', lang) : t('btnAddNeed', lang)}
                   </button>
                   {formState.needNote && <span className="saved-inline">✓ {formState.needNote}</span>}
                 </div>
@@ -886,15 +945,15 @@ export default function App() {
         {tab === 'workspace' && user.role === 'hub' && (
           <>
             <section>
-              <h2>Hub inventory</h2>
+              <h2>{t('hubInventory', lang)}</h2>
               <div className="grid">
                 {myHubStock.map(s => (
                   <article key={s.id} className="card">
                     <div className="row">
                       <h3>{s.point}</h3>
-                      <span className="tag">{s.warmth || 'medium'} · {s.size || 'std'}</span>
+                      <span className="tag">{tEnum('warmth', s.warmth || 'medium', lang)} · {tEnum('size', s.size || 'std', lang)}</span>
                     </div>
-                    <p className="muted"><b>{s.qtyAvailable}</b> {s.item} available · <b>{s.qtyReserved}</b> reserved · {s.location}</p>
+                    <p className="muted">{t('availReservedLine', lang, { avail: s.qtyAvailable, item: tEnum('item', s.item, lang).toLowerCase(), reserved: s.qtyReserved })} · {s.location}</p>
                     {s.spec && <p className="muted">{s.spec}</p>}
                     <div className="seg-meter">
                       <div style={{ width: `${pct(s.qtyReserved, s.qtyAvailable + s.qtyReserved)}%` }} />
@@ -905,21 +964,22 @@ export default function App() {
             </section>
 
             <section>
-              <h2>Scheduled pickups</h2>
+              <h2>{t('scheduledPickups', lang)}</h2>
               {state.runs.filter(r => myHubStock.some(s => s.id === r.stockId)).length === 0
-                ? <p className="muted">No pickups scheduled from this hub yet.</p>
+                ? <p className="muted">{t('noPickupsScheduled', lang)}</p>
                 : <div className="stack">{state.runs.filter(r => myHubStock.some(s => s.id === r.stockId)).map(renderLiveRun)}</div>}
             </section>
 
             <section className="card" style={{ marginTop: 18 }}>
               <div className="row" style={{ marginBottom: 10 }}>
                 <div>
-                  <h3>Add donated stock</h3>
-                  <p className="muted">Optional: scan a donated blanket/jacket with AI to pre-fill type, warmth & size — you review before adding.</p>
+                  <h3>{t('addDonatedStock', lang)}</h3>
+                  <p className="muted">{t('aiScanHint', lang)}</p>
                 </div>
                 <CameraButton
-                  cameraLabel={aiScan.loading ? 'Scanning...' : 'Camera scan'}
-                  uploadLabel={aiScan.loading ? 'Scanning...' : 'Upload image'}
+                  lang={lang}
+                  cameraLabel={aiScan.loading ? t('scanning', lang) : t('cameraScan', lang)}
+                  uploadLabel={aiScan.loading ? t('scanning', lang) : t('uploadImage', lang)}
                   disabled={aiScan.loading}
                   onCapture={scanDonationPhoto}
                 />
@@ -928,45 +988,46 @@ export default function App() {
               {aiScan.suggestion && (
                 <div className="ai-suggest-box">
                   <div>
-                    <b>AI suggestion applied (review & edit below):</b> {aiScan.suggestion.item} · {aiScan.suggestion.warmth} warmth · {aiScan.suggestion.size}
+                    <b>{t('aiSuggestionTitle', lang)}</b> {tEnum('item', aiScan.suggestion.item, lang)} · {t('aiWarmthWord', lang, { warmth: tEnum('warmth', aiScan.suggestion.warmth, lang) })} · {tEnum('size', aiScan.suggestion.size, lang)}
                     <div className="muted">{aiScan.suggestion.reason}</div>
                   </div>
-                  <button type="button" className="ghost" onClick={() => setAiScan({ loading: false, suggestion: null, labels: [], error: '' })}>Dismiss</button>
+                  <button type="button" className="ghost" onClick={() => setAiScan({ loading: false, suggestion: null, labels: [], error: '' })}>{t('dismiss', lang)}</button>
                 </div>
               )}
               {aiScan.error && <p className="muted" style={{ color: 'var(--warn)', marginBottom: 8 }}>{aiScan.error}</p>}
 
               <form className="form-stack" onSubmit={submitStock}>
                 <div className="inline-form">
-                  <input placeholder={user.orgName || 'Collection hub'} value={stockForm.point} onChange={e => setStockForm({ ...stockForm, point: e.target.value })} />
+                  <input placeholder={user.orgName || t('hubName', lang)} value={stockForm.point} onChange={e => setStockForm({ ...stockForm, point: e.target.value })} />
                   <select value={stockForm.item} onChange={e => setStockForm({ ...stockForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
-                    <option value="blankets">Blankets</option>
-                    <option value="jackets">Jackets</option>
-                    <option value="sweaters">Sweaters</option>
+                    <option value="blankets">{t('item.blankets', lang)}</option>
+                    <option value="jackets">{t('item.jackets', lang)}</option>
+                    <option value="sweaters">{t('item.sweaters', lang)}</option>
                   </select>
                   <select value={stockForm.warmth} onChange={e => setStockForm({ ...stockForm, warmth: e.target.value })}>
-                    <option value="heavy">Heavy / Thermal</option>
-                    <option value="medium">Medium</option>
-                    <option value="light">Light / Thin</option>
+                    <option value="heavy">{t('warmthOptHeavy', lang)}</option>
+                    <option value="medium">{t('warmth.medium', lang)}</option>
+                    <option value="light">{t('warmthOptLight', lang)}</option>
                   </select>
                   <select value={stockForm.size} onChange={e => setStockForm({ ...stockForm, size: e.target.value })}>
                     {stockForm.item === 'blankets' ? (
                       <>
-                        <option value="single">Single blanket</option>
-                        <option value="double">Double / Family</option>
-                        <option value="kids">Kids blanket</option>
+                        <option value="single">{t('sizeOptSingle', lang)}</option>
+                        <option value="double">{t('sizeOptDouble', lang)}</option>
+                        <option value="kids">{t('sizeOptKidsBlanket', lang)}</option>
                       </>
                     ) : (
                       <>
-                        <option value="adult">Adult</option>
-                        <option value="kids">Kids</option>
+                        <option value="adult">{t('sizeOptAdult', lang)}</option>
+                        <option value="kids">{t('sizeOptKids', lang)}</option>
                       </>
                     )}
                   </select>
-                  <input placeholder="Spec (e.g. 220cm wool)" value={stockForm.spec} onChange={e => setStockForm({ ...stockForm, spec: e.target.value })} />
-                  <input type="number" min="1" required placeholder="Qty" value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
+                  <input placeholder={t('specPlaceholder', lang)} value={stockForm.spec} onChange={e => setStockForm({ ...stockForm, spec: e.target.value })} />
+                  <input type="number" min="1" required placeholder={t('qtyPlaceholder', lang)} value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
                 </div>
                 <MapLocationPicker
+                  lang={lang}
                   location={stockForm.location}
                   lat={stockForm.lat}
                   lng={stockForm.lng}
@@ -978,7 +1039,7 @@ export default function App() {
                     disabled={formState.stock === 'saving'}
                     className={formState.stock === 'saved' ? 'btn-saved' : ''}
                   >
-                    {formState.stock === 'saving' ? 'Adding...' : formState.stock === 'saved' ? '✓ Stock added' : 'Add stock'}
+                    {formState.stock === 'saving' ? t('btnAddingStock', lang) : formState.stock === 'saved' ? t('btnStockAdded', lang) : t('btnAddStock', lang)}
                   </button>
                   {formState.stockNote && <span className="saved-inline">✓ {formState.stockNote}</span>}
                 </div>
@@ -990,29 +1051,29 @@ export default function App() {
         {tab === 'feed' && (
           <div className="grid" style={{ marginTop: 14 }}>
             <section className="card">
-              <h3 style={{ marginBottom: 10 }}>Live activity</h3>
+              <h3 style={{ marginBottom: 10 }}>{t('liveActivity', lang)}</h3>
               {(!state.events || state.events.length === 0) && (
-                <p className="muted">Claims, blocked conflicts, OTP deliveries, and auto-releases appear here live.</p>
+                <p className="muted">{t('liveActivityEmpty', lang)}</p>
               )}
               {(state.events || []).map(ev => (
                 <div key={ev.id} className="feed-row">
-                  <span><span className={`tag ${ev.type}`}>{ev.type}</span> {ev.text}</span>
+                  <span><span className={`tag ${ev.type}`}>{tEnum('event', ev.type, lang)}</span> {ev.text}</span>
                   <span className="muted mono">{new Date(ev.at).toLocaleTimeString()}</span>
                 </div>
               ))}
             </section>
             <section className="card">
-              <h3 style={{ marginBottom: 10 }}>Volunteer leaderboard</h3>
+              <h3 style={{ marginBottom: 10 }}>{t('volunteerLeaderboard', lang)}</h3>
               {Object.entries(state.runs.filter(r => r.status === 'delivered').reduce((a, r) => { a[r.volunteer] = (a[r.volunteer] || 0) + r.qty; return a; }, {}))
                 .sort((a, b) => b[1] - a[1])
                 .map(([name, qty]) => (
                   <div key={name} className="feed-row">
                     <span>{name}</span>
-                    <b>{qty} delivered</b>
+                    <b>{t('deliveredCount', lang, { qty })}</b>
                   </div>
                 ))}
               {state.runs.every(r => r.status !== 'delivered') && (
-                <p className="muted">Complete a delivery to appear here.</p>
+                <p className="muted">{t('leaderboardEmpty', lang)}</p>
               )}
             </section>
           </div>
@@ -1020,25 +1081,25 @@ export default function App() {
 
         {tab === 'all' && (
           <>
-            <section><h2>All shelter requests</h2><div className="grid">
+            <section><h2>{t('allShelterRequests', lang)}</h2><div className="grid">
               {sortedNeeds.map(n => (
                 <article key={n.id} className="card">
-                  <div className="row"><h3>{n.shelter}</h3><span className="tag">{n.status}</span></div>
-                  <p className="muted">{n.qtyDelivered} / {n.qtyNeeded} {n.item} · {n.urgency} · {n.location}</p>
+                  <div className="row"><h3>{n.shelter}</h3><span className="tag">{tEnum('status', n.status, lang)}</span></div>
+                  <p className="muted">{n.qtyDelivered} / {n.qtyNeeded} {tEnum('item', n.item, lang).toLowerCase()} · {tEnum('urgency', n.urgency, lang)} · {n.location}</p>
                   <div className={`seg-meter ${n.status === 'fulfilled' ? 'done' : ''}`}><div style={{ width: `${pct(n.qtyDelivered, n.qtyNeeded)}%` }} /></div>
                 </article>
               ))}
             </div></section>
-            <section><h2>All collection hubs</h2><div className="grid">
+            <section><h2>{t('allCollectionHubs', lang)}</h2><div className="grid">
               {state.stock.map(s => (
                 <article key={s.id} className="card">
                   <h3>{s.point}</h3>
-                  <p className="muted">{s.qtyAvailable} {s.item} available · {s.qtyReserved} reserved · {s.location}</p>
+                  <p className="muted">{t('availReservedLine', lang, { avail: s.qtyAvailable, item: tEnum('item', s.item, lang).toLowerCase(), reserved: s.qtyReserved })} · {s.location}</p>
                 </article>
               ))}
             </div></section>
-            <section><h2>All runs</h2>
-              {state.runs.length === 0 ? <p className="muted">No runs yet.</p> : <div className="stack">{state.runs.map(renderLiveRun)}</div>}
+            <section><h2>{t('allRuns', lang)}</h2>
+              {state.runs.length === 0 ? <p className="muted">{t('noRunsYet', lang)}</p> : <div className="stack">{state.runs.map(renderLiveRun)}</div>}
             </section>
           </>
         )}
@@ -1047,19 +1108,19 @@ export default function App() {
       <nav className="mobile-dock" aria-label="Mobile navigation">
         <button className={`dock-btn ${tab === 'workspace' ? 'active' : ''}`} onClick={() => setTab('workspace')}>
           <Icon name="desk" size={16} />
-          <span>Desk</span>
+          <span>{t('navDesk', lang)}</span>
         </button>
         <button className={`dock-btn ${tab === 'feed' ? 'active' : ''}`} onClick={() => setTab('feed')}>
           <Icon name="feed" size={16} />
-          <span>Activity</span>
+          <span>{t('navActivity', lang)}</span>
         </button>
         <button className={`dock-btn ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
           <Icon name="network" size={16} />
-          <span>Network</span>
+          <span>{t('navNetwork', lang)}</span>
         </button>
         <button className={`dock-btn ${showControls ? 'active' : ''}`} onClick={() => setShowControls(s => !s)}>
           <Icon name="sliders" size={16} />
-          <span>Demo</span>
+          <span>{t('navDemo', lang)}</span>
         </button>
       </nav>
     </div>

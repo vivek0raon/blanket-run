@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { t } from './i18n.js';
 
 const PRESETS = [
   { label: 'Ranchi Station', lat: 23.3556, lng: 85.3340 },
@@ -18,7 +19,7 @@ const pinIcon = L.divIcon({
   iconAnchor: [10, 10],
 });
 
-export default function MapLocationPicker({ location, lat, lng, onChange }) {
+export default function MapLocationPicker({ location, lat, lng, onChange, lang = 'en' }) {
   const mapEl = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
@@ -100,10 +101,10 @@ export default function MapLocationPicker({ location, lat, lng, onChange }) {
         const nextLng = Math.round(Number(hit.lon) * 10000) / 10000;
         onChange({ location: q, lat: nextLat, lng: nextLng });
       } else {
-        setMapErr('Place not found on OpenStreetMap — click map or choose a quick pin.');
+        setMapErr(t('mapPlaceNotFound', lang));
       }
     } catch {
-      setMapErr('OpenStreetMap search offline — click map or pick a preset pin.');
+      setMapErr(t('mapOffline', lang));
     } finally {
       setSearching(false);
     }
@@ -113,13 +114,13 @@ export default function MapLocationPicker({ location, lat, lng, onChange }) {
     <div className="osm-picker">
       <div className="osm-search-row">
         <input
-          placeholder="Search OpenStreetMap (e.g. Khelgaon, Ranchi)"
+          placeholder={t('searchOsmPlaceholder', lang)}
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); searchAddress(); } }}
         />
         <button type="button" className="secondary" onClick={searchAddress} disabled={searching}>
-          {searching ? 'Finding...' : 'Find on map'}
+          {searching ? t('finding', lang) : t('findOnMap', lang)}
         </button>
       </div>
       <div className="btn-group" style={{ marginBottom: 8 }}>
@@ -136,7 +137,7 @@ export default function MapLocationPicker({ location, lat, lng, onChange }) {
       </div>
       <div ref={mapEl} className="osm-map-box" />
       <div className="row" style={{ marginTop: 6 }}>
-        <span className="muted">Click map or drag pin · Area: <b>{location || 'Ranchi'}</b></span>
+        <span className="muted">{t('mapAreaLabel', lang)} <b>{location || 'Ranchi'}</b></span>
         <span className="muted mono">{curLat.toFixed(4)}°N, {curLng.toFixed(4)}°E</span>
       </div>
       {mapErr && <p className="muted" style={{ color: 'var(--warn)', marginTop: 4 }}>{mapErr}</p>}

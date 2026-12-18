@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { t } from './i18n.js';
 
 const CameraIcon = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -36,7 +37,9 @@ function fileToDataUrl(file, onDataUrl) {
   r.readAsDataURL(file);
 }
 
-export default function CameraButton({ onCapture, cameraLabel = 'Camera', uploadLabel = 'Upload', disabled = false }) {
+export default function CameraButton({ onCapture, cameraLabel, uploadLabel, disabled = false, lang = 'en' }) {
+  const camText = cameraLabel || t('cameraProof', lang);
+  const upText = uploadLabel || t('uploadPhoto', lang);
   const [open, setOpen] = useState(false);
   const [err, setErr] = useState('');
   const [facing, setFacing] = useState('environment');
@@ -74,7 +77,7 @@ export default function CameraButton({ onCapture, cameraLabel = 'Camera', upload
         if (videoRef.current) videoRef.current.srcObject = stream;
       })
       .catch(() => {
-        setErr('Camera access blocked or unavailable — use native capture or file upload.');
+        setErr(t('camBlockedErr', lang));
       });
     return () => {
       cancelled = true;
@@ -111,10 +114,10 @@ export default function CameraButton({ onCapture, cameraLabel = 'Camera', upload
     <>
       <div className="media-actions">
         <button type="button" className="upload-link btn-like" onClick={handleCameraClick} disabled={disabled}>
-          <CameraIcon /> {cameraLabel}
+          <CameraIcon /> {camText}
         </button>
         <label className="upload-link">
-          <UploadIcon /> {uploadLabel}
+          <UploadIcon /> {upText}
           <input
             type="file"
             accept="image/*"
@@ -142,14 +145,14 @@ export default function CameraButton({ onCapture, cameraLabel = 'Camera', upload
         <div className="cam-backdrop" role="dialog" aria-modal="true" aria-label="Camera capture">
           <div className="card cam-modal">
             <div className="row" style={{ marginBottom: 10 }}>
-              <h3>Take photo</h3>
-              <button type="button" className="ghost" onClick={() => setOpen(false)}>Close</button>
+              <h3>{t('takePhoto', lang)}</h3>
+              <button type="button" className="ghost" onClick={() => setOpen(false)}>{t('close', lang)}</button>
             </div>
             {err ? (
               <div className="stack">
                 <p className="muted" style={{ color: 'var(--danger)' }}>{err}</p>
                 <button type="button" className="secondary" onClick={() => { setOpen(false); nativeCamRef.current?.click(); }}>
-                  Open device camera / picker
+                  {t('openDeviceCam', lang)}
                 </button>
               </div>
             ) : (
@@ -157,9 +160,9 @@ export default function CameraButton({ onCapture, cameraLabel = 'Camera', upload
                 <video ref={videoRef} autoPlay playsInline muted className="cam-video" />
                 <div className="row" style={{ marginTop: 12 }}>
                   <button type="button" className="secondary" onClick={() => setFacing(f => (f === 'environment' ? 'user' : 'environment'))}>
-                    Flip camera
+                    {t('flipCamera', lang)}
                   </button>
-                  <button type="button" onClick={snapPhoto}>Capture photo</button>
+                  <button type="button" onClick={snapPhoto}>{t('capturePhoto', lang)}</button>
                 </div>
               </>
             )}
