@@ -10,6 +10,16 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, pushEvent, DEFAULT_CLAIM_TTL_MS, COLD_WAVE_THRESHOLD_C } from './store.js';
 import { DEMO_USERS, sanitizeUser } from './auth.js';
+import { VERIFIED_LABELS } from './rekognition.js';
+
+function proofEventText({ volunteer, proofStorage, proofVerified, proofLabels }) {
+  if (proofVerified === true) {
+    const top = proofLabels?.find(l => VERIFIED_LABELS.has(l.name) && l.confidence >= 70) || proofLabels?.[0];
+    return top ? `AI verified delivery photo (${top.name} ${top.confidence}%)` : 'AI verified delivery photo';
+  }
+  if (proofVerified === false) return 'AI could not verify delivery photo';
+  return `${volunteer} uploaded delivery photo (${proofStorage})`;
+}
 
 const stripKeys = ({ pk, sk, ...rest }) => rest;
 const generateOtp = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -77,12 +87,14 @@ export function createMemoryRepo() {
       const out = memAdvance(state, runId, to, opts);
       return { ...out, state, expiredChanged };
     },
-    async setProof(runId, { proofUrl, proofStorage }) {
+    async setProof(runId, { proofUrl, proofStorage, proofLabels = [], proofVerified = null }) {
       const run = state.runs.find(r => r.id === runId);
       if (!run) return { error: 'Run not found', status: 404 };
       run.proofUrl = proofUrl;
       run.proofStorage = proofStorage;
-      pushEvent(state, 'proof', `${run.volunteer} uploaded delivery photo (${proofStorage})`);
+      run.proofLabels = proofLabels;
+      run.proofVerified = proofVerified;
+      pushEvent(state, 'proof', proofEventText({ volunteer: run.volunteer, proofStorage, proofVerified, proofLabels }));
       return { run, state };
     },
     async expireStale(now = Date.now()) {
@@ -533,18 +545,21 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       await recordActivity({ type: 'deliver', text: `${run.volunteer} delivered ${run.qty} items (OTP verified)` });
       return { run: { ...stripKeys(run), status: 'delivered', deliveredAt }, state: await loadState(), expiredChanged };
     },
-    async setProof(runId, { proofUrl, proofStorage }) {
+    async setProof(runId, { proofUrl, proofStorage, proofLabels = [], proofVerified = null }) {
       try {
         const res = await db.send(new UpdateCommand({
           TableName: tableName,
           Key: { pk: 'RUN', sk: runId },
-          UpdateExpression: 'SET proofUrl = :u, proofStorage = :s',
+          UpdateExpression: 'SET proofUrl = :u, proofStorage = :s, proofLabels = :l, proofVerified = :v',
           ConditionExpression: 'attribute_exists(pk)',
-          ExpressionAttributeValues: { ':u': proofUrl, ':s': proofStorage },
+          ExpressionAttributeValues: { ':u': proofUrl, ':s': proofStorage, ':l': proofLabels, ':v': proofVerified },
           ReturnValues: 'ALL_NEW',
         }));
         const run = stripKeys(res.Attributes);
-        await recordActivity({ type: 'proof', text: `${run.volunteer} uploaded delivery photo (${proofStorage})` });
+        await recordActivity({
+          type: 'proof',
+          text: proofEventText({ volunteer: run.volunteer, proofStorage, proofVerified, proofLabels }),
+        });
         return { run, state: await loadState() };
       } catch (err) {
         if (err.name === 'ConditionalCheckFailedException') return { error: 'Run not found', status: 404 };

@@ -29,6 +29,39 @@ const formatCountdown = (expiresAt, now) => {
 
 const pct = (val, max) => Math.min(100, Math.round((val / Math.max(1, max)) * 100));
 
+const VERIFIED_LABELS = new Set(['Blanket', 'Clothing', 'Apparel', 'Person', 'People', 'Bedding', 'Textile']);
+
+const renderProofBlock = r => {
+  if (!r?.proofUrl) return null;
+  const labels = r.proofLabels || [];
+  const topMatch = labels.find(l => VERIFIED_LABELS.has(l.name) && l.confidence >= 70) || labels[0];
+  let badgeClass = 'ai-unavail';
+  let badgeText = 'Verification unavailable';
+  if (r.proofVerified === true) {
+    badgeClass = 'ai-verified';
+    badgeText = topMatch ? `AI verified · ${topMatch.name} ${topMatch.confidence}%` : 'AI verified';
+  } else if (r.proofVerified === false) {
+    badgeClass = 'ai-warn';
+    badgeText = 'AI could not verify — shelter OTP still required';
+  }
+  return (
+    <div className="proof-block">
+      <div className="proof-row">
+        <a className="proof-thumb" href={r.proofUrl} target="_blank" rel="noreferrer">
+          <img src={r.proofUrl} alt="Delivery proof" />
+          <span>{r.proofStorage}</span>
+        </a>
+        <span className={`tag ${badgeClass}`}>{badgeText}</span>
+      </div>
+      {labels.length > 0 && (
+        <div className="proof-labels">
+          {labels.slice(0, 3).map(l => `${l.name} ${l.confidence}%`).join(' · ')}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const Icon = ({ name, size = 18 }) => {
   const props = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
   if (name === 'desk') return <svg {...props}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>;
@@ -360,12 +393,7 @@ export default function App() {
                     <input type="file" accept="image/*" onChange={e => uploadProof(r, e.target.files[0])} />
                   </label>
                 )}
-                {r.proofUrl && (
-                  <a className="proof-thumb" href={r.proofUrl} target="_blank" rel="noreferrer">
-                    <img src={r.proofUrl} alt="Delivery proof" />
-                    <span>{r.proofStorage}</span>
-                  </a>
-                )}
+                {renderProofBlock(r)}
                 {isPicked && isOwner && (
                   <div className="otp-form">
                     <input
@@ -595,25 +623,23 @@ export default function App() {
                       {incoming.map(r => (
                         <div key={r.id}>
                           {(r.status === 'claimed' || r.status === 'picked_up') && r.otp ? (
-                            <div className="pine-ticket">
-                              <div>
-                                <div className="sub">{r.status.replace('_', ' ')} {r.status === 'claimed' && r.expiresAt ? `· expires in ${formatCountdown(r.expiresAt, now)}` : ''}</div>
-                                <strong>{r.volunteer} · {r.qty} {n.item}</strong>
+                            <>
+                              <div className="pine-ticket">
+                                <div>
+                                  <div className="sub">{r.status.replace('_', ' ')} {r.status === 'claimed' && r.expiresAt ? `· expires in ${formatCountdown(r.expiresAt, now)}` : ''}</div>
+                                  <strong>{r.volunteer} · {r.qty} {n.item}</strong>
+                                </div>
+                                <div className="ticket-otp">
+                                  <span>Give volunteer on arrival</span>
+                                  <code>{r.otp}</code>
+                                </div>
                               </div>
-                              <div className="ticket-otp">
-                                <span>Give volunteer on arrival</span>
-                                <code>{r.otp}</code>
-                              </div>
-                            </div>
+                              {renderProofBlock(r)}
+                            </>
                           ) : (
                             <div className="feed-row">
                               <span><b>{r.volunteer}</b> · {r.qty} {n.item} <span className={`tag ${r.status}`}>{r.status}</span></span>
-                              {r.proofUrl && (
-                                <a className="proof-thumb" href={r.proofUrl} target="_blank" rel="noreferrer">
-                                  <img src={r.proofUrl} alt="Delivery proof" />
-                                  <span>{r.proofStorage}</span>
-                                </a>
-                              )}
+                              {renderProofBlock(r)}
                             </div>
                           )}
                         </div>

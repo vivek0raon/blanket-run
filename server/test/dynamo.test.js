@@ -57,6 +57,8 @@ function makeMockDocClient() {
     } else if (expr.includes('proofUrl = :u')) {
       next.proofUrl = vals[':u'];
       next.proofStorage = vals[':s'];
+      next.proofLabels = vals[':l'];
+      next.proofVerified = vals[':v'];
     } else if (expr.includes('#metrics = :m, #events = :e')) {
       next.metrics = vals[':m'];
       next.events = vals[':e'];
@@ -172,6 +174,15 @@ test('dynamodb repo seeds, claims atomically, verifies OTP, and expires stale cl
   assert.equal(delivered.state.stock.find(s => s.id === 'stock-1').qtyReserved, 0);
   assert.equal(delivered.state.metrics.claimsAutoReleased, 1);
   assert.ok(delivered.state.events.length >= 4);
+
+  const proofSaved = await repo.setProof(c2.run.id, {
+    proofUrl: 'https://s3.example.com/p.png',
+    proofStorage: 'Amazon S3',
+    proofLabels: [{ name: 'Blanket', confidence: 94 }],
+    proofVerified: true,
+  });
+  assert.equal(proofSaved.run.proofVerified, true);
+  assert.equal(proofSaved.state.runs.find(r => r.id === c2.run.id).proofLabels[0].name, 'Blanket');
 });
 
 test('dynamodb repo maps conditional stock failure to 409 conflict', async () => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { matches } from './store.js';
 import { createMemoryRepo, createDynamoRepo } from './dynamo.js';
+import { verifyDeliveryPhotoS3 } from './rekognition.js';
 import {
   attachUser,
   requireAuth,
@@ -19,7 +20,7 @@ import {
   VALID_ROLES,
 } from './auth.js';
 
-export async function createServerApp({ repo: customRepo, startSweeper = true } = {}) {
+export async function createServerApp({ repo: customRepo, startSweeper = true, uploadProofS3, verifyPhoto = verifyDeliveryPhotoS3 } = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '4mb' }));
@@ -236,24 +237,39 @@ export async function createServerApp({ repo: customRepo, startSweeper = true } 
     const buf = Buffer.from(m[3], 'base64');
     if (buf.length > 3 * 1024 * 1024) return res.status(400).json({ error: 'Photo over 3MB' });
     let proofUrl, proofStorage;
-    if (process.env.S3_BUCKET) {
+    let proofLabels = [];
+    let proofVerified = null;
+    if (uploadProofS3) {
+      try {
+        const uploaded = await uploadProofS3({ run, buf, mime: m[1], ext: m[2] });
+        proofUrl = uploaded.proofUrl;
+        proofStorage = uploaded.proofStorage || 'Amazon S3';
+        const ai = await verifyPhoto({ bucket: uploaded.bucket, key: uploaded.key, region: process.env.AWS_REGION || 'us-east-1' });
+        proofLabels = ai.proofLabels || [];
+        proofVerified = ai.proofVerified ?? null;
+      } catch (e) { return res.status(502).json({ error: 'S3 upload failed: ' + e.message }); }
+    } else if (process.env.S3_BUCKET) {
       try {
         const { S3Client, PutObjectCommand, GetObjectCommand } = await import('@aws-sdk/client-s3');
         const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
-        const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
+        const region = process.env.AWS_REGION || 'us-east-1';
+        const s3 = new S3Client({ region });
         const key = `proof/${run.id}-${Date.now()}.${m[2]}`;
         await s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key, Body: buf, ContentType: m[1] }));
         proofUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key }), { expiresIn: 7 * 24 * 3600 });
         proofStorage = 'Amazon S3';
+        const ai = await verifyPhoto({ bucket: process.env.S3_BUCKET, key, region });
+        proofLabels = ai.proofLabels || [];
+        proofVerified = ai.proofVerified ?? null;
       } catch (e) { return res.status(502).json({ error: 'S3 upload failed: ' + e.message }); }
     } else {
       proofUrl = image; proofStorage = 'local (set S3_BUCKET for S3)';
     }
-    const saved = await repo.setProof(req.params.id, { proofUrl, proofStorage });
+    const saved = await repo.setProof(req.params.id, { proofUrl, proofStorage, proofLabels, proofVerified });
     if (saved.error) return res.status(saved.status).json({ error: saved.error });
     state = saved.state;
     emit();
-    res.json({ proofUrl, proofStorage });
+    res.json({ proofUrl, proofStorage, proofLabels, proofVerified });
   }));
 
   io.on('connection', socket => {
