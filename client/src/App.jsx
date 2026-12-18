@@ -100,6 +100,8 @@ export default function App() {
     events: [],
   });
   const [msg, setMsg] = useState('');
+  const [toast, setToast] = useState('');
+  const [formState, setFormState] = useState({ stock: 'idle', need: 'idle', stockNote: '', needNote: '' });
   const [otpInputs, setOtpInputs] = useState({});
   const [claimQtys, setClaimQtys] = useState({});
   const [selectedHubs, setSelectedHubs] = useState({});
@@ -179,8 +181,61 @@ export default function App() {
     setMsg('');
   };
 
-  const act = async fn => {
-    try { await fn(); setMsg(''); } catch (e) { setMsg(e.message); }
+  const flashToast = text => {
+    if (!text) return;
+    setToast(text);
+    setTimeout(() => setToast(cur => (cur === text ? '' : cur)), 4000);
+  };
+
+  const act = async (fn, okMsg) => {
+    try {
+      await fn();
+      setMsg('');
+      if (okMsg) flashToast(okMsg);
+    } catch (e) {
+      setMsg(e.message);
+    }
+  };
+
+  const submitNeed = async e => {
+    e.preventDefault();
+    if (!needForm.qtyNeeded || Number(needForm.qtyNeeded) <= 0) {
+      return setMsg('Enter a quantity of at least 1');
+    }
+    setFormState(s => ({ ...s, need: 'saving', needNote: '' }));
+    try {
+      const created = await api('/api/needs', needForm, token);
+      setMsg('');
+      const note = `Posted request for ${created.qtyNeeded} ${created.item}`;
+      setFormState(s => ({ ...s, need: 'saved', needNote: note }));
+      flashToast(note);
+      setNeedForm(f => ({ ...f, item: 'blankets', qtyNeeded: '', urgency: 'high', minWarmth: 'heavy', size: 'single' }));
+      setTimeout(() => setFormState(s => (s.need === 'saved' ? { ...s, need: 'idle' } : s)), 2500);
+    } catch (err) {
+      setMsg(err.message);
+      setFormState(s => ({ ...s, need: 'idle' }));
+    }
+  };
+
+  const submitStock = async e => {
+    e.preventDefault();
+    if (!stockForm.qtyAvailable || Number(stockForm.qtyAvailable) <= 0) {
+      return setMsg('Enter a quantity of at least 1');
+    }
+    setFormState(s => ({ ...s, stock: 'saving', stockNote: '' }));
+    try {
+      const created = await api('/api/stock', stockForm, token);
+      setMsg('');
+      const note = `Added ${created.qtyAvailable} ${created.warmth || ''} ${created.item} to ${created.point}`.replace(/\s+/g, ' ');
+      setFormState(s => ({ ...s, stock: 'saved', stockNote: note }));
+      flashToast(note);
+      setAiScan({ loading: false, suggestion: null, labels: [], error: '' });
+      setStockForm(f => ({ ...f, item: 'blankets', qtyAvailable: '', warmth: 'heavy', size: 'single', spec: '' }));
+      setTimeout(() => setFormState(s => (s.stock === 'saved' ? { ...s, stock: 'idle' } : s)), 2500);
+    } catch (err) {
+      setMsg(err.message);
+      setFormState(s => ({ ...s, stock: 'idle' }));
+    }
   };
 
   const loginDemo = personaId => act(async () => saveSession(await api('/api/auth/demo', { personaId })));
@@ -194,7 +249,7 @@ export default function App() {
 
   const uploadProof = (run, dataUrl) => {
     if (!dataUrl) return;
-    act(() => api(`/api/runs/${run.id}/proof`, { image: dataUrl }, token));
+    act(() => api(`/api/runs/${run.id}/proof`, { image: dataUrl }, token), 'Delivery proof uploaded');
   };
 
   const scanDonationPhoto = async dataUrl => {
@@ -225,7 +280,7 @@ export default function App() {
     if (!stock) return setMsg(`No compatible ${need.item} available in stock`);
     const qty = Number(claimQtys[need.id] ?? defaultQty);
     if (!Number.isFinite(qty) || qty <= 0) return setMsg('Enter a valid quantity');
-    act(() => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token));
+    act(() => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token), `Claimed ${qty} ${need.item}`);
   };
 
   const deliverWithOtp = run => {
@@ -233,7 +288,7 @@ export default function App() {
     act(async () => {
       await api(`/api/runs/${run.id}/advance`, { to: 'delivered', otp }, token);
       setOtpInputs(prev => ({ ...prev, [run.id]: '' }));
-    });
+    }, 'Delivery verified and completed');
   };
 
   const tempC = state.weather?.tempC ?? 12;
@@ -261,6 +316,7 @@ export default function App() {
         </div>
 
         {msg && <p className="notice">{msg}</p>}
+        {toast && <p className="notice success">✓ {toast}</p>}
 
         <div className="auth-cols">
           <section className="card">
@@ -438,7 +494,7 @@ export default function App() {
             {(isClaimed || isPicked || r.proofUrl) && (
               <div className="run-actions">
                 {isClaimed && isOwner && (
-                  <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }, token))}>
+                  <button onClick={() => act(() => api(`/api/runs/${r.id}/advance`, { to: 'picked_up' }, token), 'Pickup confirmed')}>
                     Confirm pickup
                   </button>
                 )}
@@ -579,6 +635,7 @@ export default function App() {
         )}
 
         {msg && <p className="notice">{msg}</p>}
+        {toast && <p className="notice success">✓ {toast}</p>}
 
         {tab === 'workspace' && user.role === 'volunteer' && (
           <>
@@ -770,7 +827,7 @@ export default function App() {
 
             <section className="card" style={{ marginTop: 18 }}>
               <h3 style={{ marginBottom: 10 }}>Post new supply request</h3>
-              <form className="form-stack" onSubmit={e => { e.preventDefault(); act(() => api('/api/needs', needForm, token)); }}>
+              <form className="form-stack" onSubmit={submitNeed}>
                 <div className="inline-form">
                   <input placeholder={user.orgName || 'Shelter name'} value={needForm.shelter} onChange={e => setNeedForm({ ...needForm, shelter: e.target.value })} />
                   <select value={needForm.item} onChange={e => setNeedForm({ ...needForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
@@ -803,7 +860,7 @@ export default function App() {
                       </>
                     )}
                   </select>
-                  <input type="number" min="1" placeholder="Qty" value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
+                  <input type="number" min="1" required placeholder="Qty" value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
                 </div>
                 <MapLocationPicker
                   location={needForm.location}
@@ -811,7 +868,16 @@ export default function App() {
                   lng={needForm.lng}
                   onChange={loc => setNeedForm(f => ({ ...f, ...loc }))}
                 />
-                <button type="submit">Post request</button>
+                <div className="row">
+                  <button
+                    type="submit"
+                    disabled={formState.need === 'saving'}
+                    className={formState.need === 'saved' ? 'btn-saved' : ''}
+                  >
+                    {formState.need === 'saving' ? 'Posting...' : formState.need === 'saved' ? '✓ Request posted' : 'Post request'}
+                  </button>
+                  {formState.needNote && <span className="saved-inline">✓ {formState.needNote}</span>}
+                </div>
               </form>
             </section>
           </>
@@ -870,7 +936,7 @@ export default function App() {
               )}
               {aiScan.error && <p className="muted" style={{ color: 'var(--warn)', marginBottom: 8 }}>{aiScan.error}</p>}
 
-              <form className="form-stack" onSubmit={e => { e.preventDefault(); act(async () => { await api('/api/stock', stockForm, token); setAiScan({ loading: false, suggestion: null, labels: [], error: '' }); }); }}>
+              <form className="form-stack" onSubmit={submitStock}>
                 <div className="inline-form">
                   <input placeholder={user.orgName || 'Collection hub'} value={stockForm.point} onChange={e => setStockForm({ ...stockForm, point: e.target.value })} />
                   <select value={stockForm.item} onChange={e => setStockForm({ ...stockForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
@@ -898,7 +964,7 @@ export default function App() {
                     )}
                   </select>
                   <input placeholder="Spec (e.g. 220cm wool)" value={stockForm.spec} onChange={e => setStockForm({ ...stockForm, spec: e.target.value })} />
-                  <input type="number" min="1" placeholder="Qty" value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
+                  <input type="number" min="1" required placeholder="Qty" value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
                 </div>
                 <MapLocationPicker
                   location={stockForm.location}
@@ -906,7 +972,16 @@ export default function App() {
                   lng={stockForm.lng}
                   onChange={loc => setStockForm(f => ({ ...f, ...loc }))}
                 />
-                <button type="submit">Add stock</button>
+                <div className="row">
+                  <button
+                    type="submit"
+                    disabled={formState.stock === 'saving'}
+                    className={formState.stock === 'saved' ? 'btn-saved' : ''}
+                  >
+                    {formState.stock === 'saving' ? 'Adding...' : formState.stock === 'saved' ? '✓ Stock added' : 'Add stock'}
+                  </button>
+                  {formState.stockNote && <span className="saved-inline">✓ {formState.stockNote}</span>}
+                </div>
               </form>
             </section>
           </>
