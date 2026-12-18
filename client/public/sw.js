@@ -1,4 +1,4 @@
-const CACHE_NAME = 'blanket-run-v1';
+const CACHE_NAME = 'blanket-run-v2';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',

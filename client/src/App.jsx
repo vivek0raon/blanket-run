@@ -308,9 +308,9 @@ export default function App() {
             <div className="route-pin end"><span className="pin-dot pine" /> Ranchi Night Shelter</div>
           </div>
           <div className="hero-body">
-            <h1 className="hero-title">Blanket Run</h1>
+            <h1 className="hero-title">Raahat</h1>
             <p className="muted" style={{ marginTop: 6, maxWidth: 580 }}>
-              Real-time winter relief dispatch connecting donation hubs to night shelters — with atomic claim locks, pickup timers, cold-wave priority, and shelter arrival OTPs.
+              Winter Relief Dispatch — connecting donation hubs to night shelters in real time with atomic claim locks, pickup timers, cold-wave priority, and shelter arrival OTPs.
             </p>
           </div>
         </div>
@@ -530,7 +530,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <aside className="left-rail" aria-label="Sidebar navigation">
-        <div className="rail-logo">BR</div>
+        <div className="rail-logo">R</div>
         <button className={`rail-btn ${tab === 'workspace' ? 'active' : ''}`} title={`${ROLE_LABEL[user.role]} Desk`} onClick={() => setTab('workspace')}>
           <Icon name="desk" />
         </button>
@@ -552,8 +552,8 @@ export default function App() {
       <main className="main-wrap">
         <div className="topbar">
           <div className="mobile-brand">
-            <div className="rail-logo" style={{ width: 32, height: 32, margin: 0, fontSize: 13 }}>BR</div>
-            <span>Blanket Run</span>
+            <div className="rail-logo" style={{ width: 32, height: 32, margin: 0, fontSize: 14 }}>R</div>
+            <span>Raahat</span>
           </div>
           <span className={`location-pill ${coldWave ? 'cold' : ''}`}>
             <span className="dot-live" />

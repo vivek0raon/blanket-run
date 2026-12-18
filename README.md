@@ -1,26 +1,49 @@
-# Blanket Run — Winter Hacks
+# Raahat — Winter Relief Dispatch
 
-Shelters post winter needs, collection points list donated stock, volunteers claim a delivery. Stock is reserved atomically at claim time, so two volunteers can never claim the same blankets. Live updates via Socket.io.
+Real-time winter relief dispatch connecting donation hubs, volunteers, and night shelters — built to make sure blankets and warm jackets reach people in freezing conditions without double-claims, no-shows, or mismatched gear.
 
-## Demo flow
-1. Shelter need: 50 blankets (seeded).
-2. Volunteer claims the run → stock drops 60 → 10 available, 50 reserved, live on every screen.
-3. A second claim for the same need is rejected.
-4. Picked up → Delivered → need fulfilled, reserved stock clears.
+- **Live HTTPS PWA:** https://blanket-run.52.200.26.66.sslip.io
+- **Repository:** `https://github.com/vivek0raon/blanket-run` *(repo & domain paths preserved as `blanket-run` to avoid breaking links)*
 
-## Run locally
+## Key Features
+
+- **Role Workspaces & 1-Click Demo Personas:** Separate desks for **Shelter**, **Volunteer**, **Hub**, and **Coordinator** roles with 1-click demo login (no passwords required during demos) plus fallback to in-memory storage if DynamoDB is unreachable.
+- **Atomic Claim Locks & Partial Claims:** Stock is reserved atomically at claim time (`DynamoDB TransactWrite` in production / transactional store in-memory) so two volunteers can never claim the same blankets, while allowing large needs to be split across multiple volunteers.
+- **Pickup Expiry Auto-Release:** Unpicked claims automatically expire and release reserved stock back to the donation hub.
+- **Cold-Wave Priority + Weather Tie-Breaker:** Urgency-weighted cold-wave priority boost (`coldBoost = round(coldBase * urgencyWeight / 100)`) combined with per-location Open-Meteo overnight temperature & wind forecasts to rank shelters cleanly.
+- **Thermal & Size Matching + AI Sort Assist:** Matches warmth ratings (`light` / `medium` / `heavy`) and jacket sizes against shelter cold conditions so heavy gear isn't wasted on mild needs. Hub workers can use optional **Scan Item** camera/upload assist (`POST /api/stock/analyze`) via Amazon Rekognition to prefill item, warmth, and size suggestions before confirming.
+- **Shelter Arrival 4-Digit OTP + AI Delivery Proof:** Volunteers cannot mark delivery complete alone — shelters hold a private 4-digit OTP (stripped from `/api/state` and Socket.io payloads for non-shelter roles). Delivery photos upload to **Amazon S3** (camera or file picker) and run through **Amazon Rekognition (`DetectLabels`)** for verification badges and live activity feed events.
+- **OpenStreetMap Location Picker & Live Map:** Leaflet + OpenStreetMap coordinate selection when adding shelters/hubs, live active run route views, and installable **HTTPS PWA** support (`manifest.webmanifest` + service worker `sw.js`).
+
+## Quick Demo Flow
+
+1. Open the live app and pick any 1-click persona (**Night Shelter**, **Volunteer**, **Donation Hub**, or **Coordinator**).
+2. Post a shelter need or add hub stock (optionally using the OpenStreetMap location picker or AI **Scan Item** camera helper).
+3. As a **Volunteer**, claim all or part of a high-priority need → available stock reserves atomically and updates live across all connected clients via Socket.io.
+4. Pick up stock, upload/capture delivery proof photo (verified via S3 + Rekognition), and enter the shelter's 4-digit arrival OTP to complete delivery.
+
+## Local Development & Tests
+
 ```bash
-npm run install:all   # plus: npm i -D concurrently (root) for npm run dev
-npm --prefix server run dev   # API :4000
-npm --prefix client run dev   # UI :5173
-npm test
+npm run install:all
+npm --prefix server run dev   # API + Socket.io on :4000
+npm --prefix client run dev   # Vite React UI on :5173
+npm test                      # Server & logic unit tests (node --test)
+npm run build                 # Production client bundle (client/dist)
 ```
 
-## Stack & AWS
-React + Node/Express + Socket.io. Deploy target: AWS EC2 (Docker), delivery-proof photos on S3.
-In-memory store for hackathon demo; claim logic is a conditional check-and-reserve that maps to a conditional update on DynamoDB/MongoDB.
+### Environment Variables
 
-## Judging
-- Idea/impact: winter donations reach shelters without double-claim chaos.
-- Built on AWS: EC2 deployment (+ S3 proof photos).
-- Execution: one working end-to-end flow, tested claim-lock.
+See `.env.example`:
+
+- `PORT` — server port (default `4000`)
+- `AWS_REGION` — AWS region (e.g. `us-east-1`)
+- `DYNAMO_TABLE` — DynamoDB table name (`blanket-run-state`, falls back to in-memory if unset/unavailable)
+- `S3_BUCKET` — S3 bucket for delivery proof photos
+
+## Tech Stack & AWS Architecture
+
+- **Frontend:** React 18, Vite, Socket.io Client, Leaflet (OpenStreetMap), Installable PWA (`manifest.webmanifest`, `sw.js`)
+- **Backend:** Node.js, Express, Socket.io, HMAC-signed demo/user auth tokens
+- **AWS Services:** EC2 (Docker container behind Traefik with Let's Encrypt HTTPS), DynamoDB (single-table state & atomic claim transactions), S3 (delivery proof photos), Amazon Rekognition (`DetectLabels` for proof verification & donation sorting)
+- **Deploy on EC2:** `cd ~/blanket-run && git pull origin main && sh deploy.sh`
