@@ -32,6 +32,13 @@ export function resolveCoords(name = '', location = '', lat, lng, fallbackIdx = 
   };
 }
 
+function hasExplicitCoords(lat, lng) {
+  if (lat == null || lng == null || lat === '' || lng === '') return false;
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  return Number.isFinite(nLat) && Number.isFinite(nLng) && (nLat !== 0 || nLng !== 0);
+}
+
 function haversineKm(a, b) {
   const toRad = d => (d * Math.PI) / 180;
   const R = 6371;
@@ -41,6 +48,17 @@ function haversineKm(a, b) {
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+}
+
+export function calcDistanceEta(a, b) {
+  if (!a || !b || !hasExplicitCoords(a.lat, a.lng) || !hasExplicitCoords(b.lat, b.lng)) return null;
+  const rawKm = haversineKm(
+    { lat: Number(a.lat), lng: Number(a.lng) },
+    { lat: Number(b.lat), lng: Number(b.lng) }
+  );
+  const km = Math.round(rawKm * 10) / 10;
+  const etaMin = Math.max(5, Math.round((km / 20) * 60));
+  return { km, etaMin };
 }
 
 // Auto-fit bounds around [orig, dest] so both short (3km) and long (13km) routes frame cleanly
@@ -71,8 +89,10 @@ export default function RouteMap({ shelterName, shelterLocation, shelterLat, she
   const orig = pickupName ? resolveCoords(pickupName, pickupLocation, pickupLat, pickupLng, 3) : null;
   const { dPt, oPt } = projectPair(orig, dest);
 
-  const km = orig ? Math.max(0.8, haversineKm(orig, dest)) : null;
-  const mins = km ? Math.max(4, Math.round(km * 1.9 + 2)) : null;
+  const hasDestCoords = hasExplicitCoords(shelterLat, shelterLng);
+  const hasBothCoords = Boolean(orig) && hasDestCoords && hasExplicitCoords(pickupLat, pickupLng);
+  const km = hasBothCoords ? Math.round(haversineKm(orig, dest) * 10) / 10 : null;
+  const mins = km != null ? Math.max(5, Math.round((km / 20) * 60)) : null;
   const mapsUrl = orig
     ? `https://www.google.com/maps/dir/?api=1&origin=${orig.lat},${orig.lng}&destination=${dest.lat},${dest.lng}`
     : `https://www.google.com/maps/search/?api=1&query=${dest.lat},${dest.lng}`;
@@ -147,9 +167,13 @@ export default function RouteMap({ shelterName, shelterLocation, shelterLat, she
       </svg>
 
       <div className="route-map-overlay">
-        <span className="map-chip mono">
-          {km ? `${km.toFixed(1)} km · ~${mins}m` : `${dest.lat.toFixed(3)}°N, ${dest.lng.toFixed(3)}°E`}
-        </span>
+        {(km != null || hasDestCoords) ? (
+          <span className="map-chip mono">
+            {km != null
+              ? `${km.toFixed(1)} km · ~${mins} ${t('minUnit', lang)}`
+              : `${dest.lat.toFixed(3)}°N, ${dest.lng.toFixed(3)}°E`}
+          </span>
+        ) : <span />}
         <a className="map-chip link" href={mapsUrl} target="_blank" rel="noreferrer">
           {t('openOsmMaps', lang)}
         </a>

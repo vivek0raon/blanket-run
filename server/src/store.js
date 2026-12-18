@@ -1,7 +1,8 @@
 import {
   WARMTH_RANK,
-  resolveCoords,
-  distanceKm,
+  hasCoords,
+  haversineKm,
+  etaMinutes,
   requiredWarmthForNeed,
   defaultSizeForItem,
   isSizeCompatible,
@@ -238,11 +239,23 @@ export function priorityScore(need, state) {
   return urgency + coldWaveBoost(need, tempC) + Math.round(50 * uncovered / Math.max(1, need.qtyNeeded));
 }
 
+/**
+ * Rank compatible hubs for a shelter need.
+ *
+ * Best-match scoring formula:
+ *   score = thermalScore + qtyScore - distancePenalty + locationBonus
+ * - thermalScore: +45 ideal warmth fit, +25 warmer-than-required, -35*gap underweight,
+ *                 -50 overkill if another open cold/urgent need still needs heavy stock
+ * - qtyScore: min(25, qtyAvailable)
+ * - distancePenalty: min(40, distKm * 2) when both need and hub have lat/lng (0 if missing)
+ * - locationBonus: +5 when coords are missing and area strings match exactly
+ * Tie-breaker: nearer hub (smaller distanceKm) wins when total score is equal.
+ */
 export function rankedMatchesForNeed(need, state) {
   const effTemp = effectiveNeedTemp(need, state);
   const reqWarmth = requiredWarmthForNeed(need, effTemp);
   const reqRank = WARMTH_RANK[reqWarmth] || 2;
-  const nCoords = resolveCoords(need.shelter, need.location, need.lat, need.lng);
+  const needHasCoords = hasCoords(need);
 
   // Check if a colder/higher-priority need for the same item still needs heavy gear
   const urgentHeavyDemandExists = reqRank < 3 && state.needs.some(other => {
@@ -255,11 +268,10 @@ export function rankedMatchesForNeed(need, state) {
   return state.stock
     .filter(s => s.item === need.item && s.qtyAvailable > 0 && isSizeCompatible(need.size || 'any', s.size || defaultSizeForItem(s.item)))
     .map(s => {
-      const sCoords = resolveCoords(s.point, s.location, s.lat, s.lng);
-      const distKm = distanceKm(nCoords, sCoords);
-      const distScore = distKm != null
-        ? Math.max(0, Math.round(45 - distKm * 2.5))
-        : (s.location && need.location && s.location.toLowerCase() === need.location.toLowerCase() ? 35 : 0);
+      const distKm = needHasCoords && hasCoords(s) ? haversineKm(need, s) : null;
+      const etaMin = etaMinutes(distKm);
+      const distancePenalty = distKm != null ? Math.min(40, Math.round(distKm * 2 * 10) / 10) : 0;
+      const locationBonus = distKm == null && s.location && need.location && s.location.toLowerCase() === need.location.toLowerCase() ? 5 : 0;
 
       const sWarmth = s.warmth || 'medium';
       const sRank = WARMTH_RANK[sWarmth] || 2;
@@ -282,11 +294,12 @@ export function rankedMatchesForNeed(need, state) {
       return {
         stock: s,
         distanceKm: distKm,
+        etaMin,
         warmthFit,
-        score: thermalScore + distScore + qtyScore,
+        score: thermalScore + qtyScore - distancePenalty + locationBonus,
       };
     })
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => (b.score - a.score) || ((a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity)));
 }
 
 export function bestMatch(need, state) {

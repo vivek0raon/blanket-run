@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import RouteMap from './RouteMap.jsx';
+import RouteMap, { calcDistanceEta } from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
 import CameraButton from './CameraButton.jsx';
 import ImpactShareModal from './ImpactShareModal.jsx';
@@ -426,6 +426,7 @@ export default function App() {
   const renderLiveRun = r => {
     const need = state.needs.find(n => n.id === r.needId);
     const stock = state.stock.find(s => s.id === r.stockId);
+    const runDist = calcDistanceEta(stock, need);
     const isOwner = user.role === 'volunteer' && (!r.volunteerId || r.volunteerId === user.id);
     const isClaimed = r.status === 'claimed';
     const isPicked = r.status === 'picked_up';
@@ -480,7 +481,10 @@ export default function App() {
             <div className="row">
               <div>
                 <h3>{r.volunteer} · {r.qty} {tEnum('item', need?.item || 'items', lang).toLowerCase()}</h3>
-                <p className="muted">{stock?.point || r.stockId} → {need?.shelter || r.needId}</p>
+                <p className="muted">
+                  {stock?.point || r.stockId} → {need?.shelter || r.needId}
+                  {runDist ? ` · ${runDist.km} km · ~${runDist.etaMin} ${t('minUnit', lang)}` : ''}
+                </p>
               </div>
               <span className={`tag ${r.status}`}>{tEnum('status', r.status, lang)}</span>
             </div>
@@ -765,8 +769,16 @@ export default function App() {
                           {t('forecastLine', lang, { min: n.forecast.minTemp24hC, wind: n.forecast.windKmh })}
                         </p>
                       )}
-                      {candidates.length > 1 ? (
-                        <div style={{ marginTop: 8 }}>
+                      {matchedStock && (
+                        <p className="muted" style={{ marginTop: 8 }}>
+                          {t('bestMatchLabel', lang)}: <b>{matchedStock.point}</b>
+                          {chosenCandidate?.distanceKm != null ? ` · ${chosenCandidate.distanceKm} km · ~${chosenCandidate.etaMin} ${t('minUnit', lang)}` : ''}
+                          {' · '}{tEnum('warmth', matchedStock.warmth || 'medium', lang)} · {tEnum('size', matchedStock.size || 'std', lang)} ({t('availShort', lang, { n: matchedStock.qtyAvailable })})
+                          {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>{t('underInsulated', lang)}</span>}
+                        </p>
+                      )}
+                      {candidates.length > 1 && (
+                        <div style={{ marginTop: 6 }}>
                           <select
                             className="hub-select"
                             value={matchedStock?.id || ''}
@@ -774,16 +786,11 @@ export default function App() {
                           >
                             {candidates.map(c => (
                               <option key={c.stock.id} value={c.stock.id}>
-                                {c.stock.point} ({tEnum('warmth', c.stock.warmth || 'medium', lang)} · {tEnum('size', c.stock.size || 'std', lang)} · {t('availShort', lang, { n: c.stock.qtyAvailable })}{c.distanceKm != null ? ` · ${c.distanceKm} km` : ''})
+                                {c.stock.point}{c.distanceKm != null ? ` · ${c.distanceKm} km · ~${c.etaMin} ${t('minUnit', lang)}` : ''} ({tEnum('warmth', c.stock.warmth || 'medium', lang)} · {tEnum('size', c.stock.size || 'std', lang)} · {t('availShort', lang, { n: c.stock.qtyAvailable })})
                               </option>
                             ))}
                           </select>
                         </div>
-                      ) : matchedStock && (
-                        <p className="muted" style={{ marginTop: 8 }}>
-                          {t('pickupLabel', lang)} <b>{matchedStock.point}</b> · {tEnum('warmth', matchedStock.warmth || 'medium', lang)} · {tEnum('size', matchedStock.size || 'std', lang)} ({t('availShort', lang, { n: matchedStock.qtyAvailable })})
-                          {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>{t('underInsulated', lang)}</span>}
-                        </p>
                       )}
                       <RouteMap
                         lang={lang}

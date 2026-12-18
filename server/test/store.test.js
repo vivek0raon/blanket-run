@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { seed, claimRun, advanceRun, matches, expireStaleClaims, priorityScore, coldWaveBoost } from '../src/store.js';
+import { haversineKm, etaMinutes } from '../src/geo.js';
 
 test('second volunteer cannot claim already-reserved stock', () => {
   const s = seed();
@@ -145,4 +146,41 @@ test('thermal matching saves heavy blankets for cold urgent needs and blocks lig
 
   const badSize = claimRun(s, { needId: 'n-cold-high', stockId: 's-kids', qty: 10, volunteer: 'V' });
   assert.equal(badSize.status, 400);
+});
+
+test('haversine distance & ETA on known pair, nearer hub wins tie, missing coords fallback', () => {
+  // 1. Known Ranchi pair: Ranchi Station (23.3556, 85.3340) -> BIT Mesra (23.4123, 85.4399) ≈ 12.5 km
+  const km = haversineKm({ lat: 23.3556, lng: 85.3340 }, { lat: 23.4123, lng: 85.4399 });
+  assert.ok(km >= 12.3 && km <= 12.7, `expected ~12.5 km, got ${km}`);
+  assert.equal(etaMinutes(km), 38); // round(12.5 / 20 * 60) = 38 min
+  assert.equal(etaMinutes(2.3), 7); // round(2.3 / 20 * 60) = 7 min
+  assert.equal(etaMinutes(0.5), 5); // min 5 min floor
+
+  // 2. Nearer hub wins tie when stock quantity and warmth are equal (even >20 km away)
+  const s = seed();
+  s.needs = [
+    { id: 'n-tie', shelter: 'Ranchi Shelter', item: 'blankets', qtyNeeded: 20, qtyDelivered: 0, urgency: 'high', minWarmth: 'heavy', size: 'single', lat: 23.3556, lng: 85.3340, status: 'open' },
+  ];
+  s.stock = [
+    { id: 's-far', point: 'Far Hub', item: 'blankets', qtyAvailable: 20, qtyReserved: 0, warmth: 'heavy', size: 'single', lat: 23.5800, lng: 85.5800 },
+    { id: 's-near', point: 'Near Hub', item: 'blankets', qtyAvailable: 20, qtyReserved: 0, warmth: 'heavy', size: 'single', lat: 23.3700, lng: 85.3372 },
+  ];
+  const m = matches(s);
+  assert.equal(m[0].match.stock.id, 's-near', 'nearer hub wins when qty and warmth are equal');
+  assert.ok(m[0].match.distanceKm > 0 && m[0].match.etaMin >= 5);
+
+  // 3. Missing lat/lng on either side: distanceKm & etaMin are null, matching still works without crashing
+  const sMissing = seed();
+  sMissing.needs = [
+    { id: 'n-nocoord', shelter: 'Remote Shelter', item: 'blankets', qtyNeeded: 10, qtyDelivered: 0, urgency: 'high', minWarmth: 'heavy', size: 'single', location: 'Outskirts', status: 'open' },
+  ];
+  sMissing.stock = [
+    { id: 's-coord', point: 'Hub Alpha', item: 'blankets', qtyAvailable: 15, qtyReserved: 0, warmth: 'heavy', size: 'single', location: 'Mesra', lat: 23.4123, lng: 85.4399 },
+  ];
+  const mMissing = matches(sMissing);
+  assert.equal(mMissing.length, 1);
+  assert.equal(mMissing[0].match.stock.id, 's-coord');
+  assert.equal(mMissing[0].match.distanceKm, null);
+  assert.equal(mMissing[0].match.etaMin, null);
+  assert.equal(haversineKm({ lat: 23.35, lng: 85.33 }, { lat: null, lng: null }), null);
 });
