@@ -13,7 +13,12 @@ const KNOWN_PLACES = [
   { keys: ['hatia'], lat: 23.3210, lng: 85.3120, short: 'Hatia' },
 ];
 
-export function resolveCoords(name = '', location = '', fallbackIdx = 0) {
+export function resolveCoords(name = '', location = '', lat, lng, fallbackIdx = 0) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (Number.isFinite(nLat) && Number.isFinite(nLng) && (nLat !== 0 || nLng !== 0)) {
+    return { lat: nLat, lng: nLng, short: location || name.split(',')[0] || 'Pin' };
+  }
   const hay = `${name} ${location}`.toLowerCase();
   for (const p of KNOWN_PLACES) {
     if (p.keys.some(k => hay.includes(k))) return p;
@@ -60,9 +65,9 @@ function projectPair(orig, dest) {
   return { dPt: proj(dest), oPt: orig ? proj(orig) : null };
 }
 
-export default function RouteMap({ shelterName, shelterLocation, pickupName, pickupLocation }) {
-  const dest = resolveCoords(shelterName, shelterLocation, 1);
-  const orig = pickupName ? resolveCoords(pickupName, pickupLocation, 3) : null;
+export default function RouteMap({ shelterName, shelterLocation, shelterLat, shelterLng, pickupName, pickupLocation, pickupLat, pickupLng }) {
+  const dest = resolveCoords(shelterName, shelterLocation, shelterLat, shelterLng, 1);
+  const orig = pickupName ? resolveCoords(pickupName, pickupLocation, pickupLat, pickupLng, 3) : null;
   const { dPt, oPt } = projectPair(orig, dest);
 
   const km = orig ? Math.max(0.8, haversineKm(orig, dest)) : null;
@@ -145,7 +150,7 @@ export default function RouteMap({ shelterName, shelterLocation, pickupName, pic
           {km ? `${km.toFixed(1)} km · ~${mins}m` : `${dest.lat.toFixed(3)}°N, ${dest.lng.toFixed(3)}°E`}
         </span>
         <a className="map-chip link" href={mapsUrl} target="_blank" rel="noreferrer">
-          Open map ↗
+          Open OSM/Maps ↗
         </a>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import RouteMap from './RouteMap.jsx';
+import MapLocationPicker from './MapLocationPicker.jsx';
 
 const STORAGE_KEY = 'blanket_run_token';
 const ROLE_LABEL = { volunteer: 'Volunteer', shelter: 'Shelter', hub: 'Collection Hub' };
@@ -94,9 +95,32 @@ export default function App() {
   const [msg, setMsg] = useState('');
   const [otpInputs, setOtpInputs] = useState({});
   const [claimQtys, setClaimQtys] = useState({});
+  const [selectedHubs, setSelectedHubs] = useState({});
+  const [vehicleCap, setVehicleCap] = useState(null);
+  const [aiScan, setAiScan] = useState({ loading: false, suggestion: null, labels: [], error: '' });
   const [now, setNow] = useState(Date.now());
-  const [needForm, setNeedForm] = useState({ shelter: '', item: 'blankets', qtyNeeded: 20, urgency: 'high', location: '' });
-  const [stockForm, setStockForm] = useState({ point: '', item: 'blankets', qtyAvailable: 20, location: '' });
+  const [needForm, setNeedForm] = useState({
+    shelter: '',
+    item: 'blankets',
+    qtyNeeded: 20,
+    urgency: 'high',
+    minWarmth: 'heavy',
+    size: 'single',
+    location: 'Ranchi Station',
+    lat: 23.3556,
+    lng: 85.3340,
+  });
+  const [stockForm, setStockForm] = useState({
+    point: '',
+    item: 'blankets',
+    qtyAvailable: 20,
+    warmth: 'heavy',
+    size: 'single',
+    spec: '',
+    location: 'BIT Mesra',
+    lat: 23.4123,
+    lng: 85.4399,
+  });
 
   useEffect(() => {
     fetch('/api/auth/personas').then(r => r.json()).then(setPersonas).catch(() => {});
@@ -168,10 +192,37 @@ export default function App() {
     r.readAsDataURL(file);
   };
 
-  const claim = (need, maxClaimable) => {
-    const stock = matchMap[need.id]?.match?.stock || state.stock.find(s => s.item === need.item && s.qtyAvailable > 0);
-    if (!stock) return setMsg(`No ${need.item} available in stock`);
-    const qty = Number(claimQtys[need.id] ?? maxClaimable);
+  const scanDonationPhoto = file => {
+    if (!file) return;
+    const r = new FileReader();
+    r.onload = async () => {
+      setAiScan({ loading: true, suggestion: null, labels: [], error: '' });
+      try {
+        const res = await api('/api/stock/analyze', { image: r.result }, token);
+        if (res.suggestion) {
+          setStockForm(f => ({
+            ...f,
+            item: res.suggestion.item,
+            warmth: res.suggestion.warmth,
+            size: res.suggestion.size,
+          }));
+        }
+        setAiScan({
+          loading: false,
+          suggestion: res.suggestion,
+          labels: res.labels || [],
+          error: res.suggestion ? '' : 'Could not auto-classify photo — please select fields manually.',
+        });
+      } catch (e) {
+        setAiScan({ loading: false, suggestion: null, labels: [], error: e.message });
+      }
+    };
+    r.readAsDataURL(file);
+  };
+
+  const claim = (need, stock, defaultQty) => {
+    if (!stock) return setMsg(`No compatible ${need.item} available in stock`);
+    const qty = Number(claimQtys[need.id] ?? defaultQty);
     if (!Number.isFinite(qty) || qty <= 0) return setMsg('Enter a valid quantity');
     act(() => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token));
   };
@@ -360,8 +411,12 @@ export default function App() {
               <RouteMap
                 shelterName={need.shelter}
                 shelterLocation={need.location}
+                shelterLat={need.lat}
+                shelterLng={need.lng}
                 pickupName={stock?.point}
                 pickupLocation={stock?.location}
+                pickupLat={stock?.lat}
+                pickupLng={stock?.lng}
               />
             )}
 
@@ -534,14 +589,41 @@ export default function App() {
             )}
 
             <section>
-              <h2>Open shelter requests</h2>
+              <div className="row" style={{ marginBottom: 12 }}>
+                <h2 style={{ margin: 0 }}>Open shelter requests</h2>
+                <div className="btn-group">
+                  <span className="muted">Capacity:</span>
+                  {[
+                    { label: 'Any', cap: null },
+                    { label: 'Scooter (10)', cap: 10 },
+                    { label: 'Car (35)', cap: 35 },
+                    { label: 'Van (100)', cap: 100 },
+                  ].map(v => (
+                    <button
+                      key={v.label}
+                      type="button"
+                      className={vehicleCap === v.cap ? 'chip-btn active' : 'chip-btn'}
+                      onClick={() => setVehicleCap(v.cap)}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid">
                 {sortedNeeds.map(n => {
                   const inFlight = state.runs.filter(r => r.needId === n.id && (r.status === 'claimed' || r.status === 'picked_up')).reduce((a, r) => a + r.qty, 0);
                   const remaining = Math.max(0, n.qtyNeeded - n.qtyDelivered - inFlight);
-                  const matchedStock = matchMap[n.id]?.match?.stock || state.stock.find(s => s.item === n.item && s.qtyAvailable > 0);
-                  const maxClaimable = Math.min(remaining, matchedStock?.qtyAvailable || 0);
                   const m = matchMap[n.id];
+                  const candidates = m?.candidates || [];
+                  const chosenId = selectedHubs[n.id];
+                  const chosenCandidate = candidates.find(c => c.stock.id === chosenId) || m?.match || null;
+                  const matchedStock = chosenCandidate?.stock || state.stock.find(s => s.item === n.item && s.qtyAvailable > 0);
+                  const maxClaimable = Math.min(remaining, matchedStock?.qtyAvailable || 0);
+                  const defaultQty = vehicleCap ? Math.min(maxClaimable, vehicleCap) : maxClaimable;
+                  const currentQty = claimQtys[n.id] ?? defaultQty;
+                  const delivPct = pct(n.qtyDelivered, n.qtyNeeded);
+                  const transitPct = Math.min(100 - delivPct, pct(inFlight, n.qtyNeeded));
 
                   return (
                     <article key={n.id} className="card">
@@ -553,41 +635,76 @@ export default function App() {
                         {n.qtyDelivered} of {n.qtyNeeded} {n.item} delivered · {n.location}
                         {inFlight > 0 ? ` · ${inFlight} in transit` : ''}
                       </p>
-                      <div className={`seg-meter ${n.status === 'fulfilled' ? 'done' : ''}`}>
-                        <div style={{ width: `${pct(n.qtyDelivered, n.qtyNeeded)}%` }} />
+                      <div className="dual-meter" title={`${delivPct}% delivered, ${transitPct}% in transit`}>
+                        <div className="m-deliv" style={{ width: `${delivPct}%` }} />
+                        <div className="m-transit" style={{ width: `${transitPct}%` }} />
                       </div>
-                      <div className="row">
+                      <div className="row" style={{ gap: 6 }}>
                         <span className="muted">Priority <b>{m?.priority ?? '—'}</b></span>
-                        {m?.coldBoost > 0 && <span className="tag cold">Cold-wave +{m.coldBoost}</span>}
+                        <div className="btn-group">
+                          <span className="tag">{n.minWarmth || m?.requiredWarmth || 'medium'} · {n.size || 'any'}</span>
+                          {m?.coldBoost > 0 && <span className="tag cold">Cold-wave +{m.coldBoost}</span>}
+                        </div>
                       </div>
-                      {m?.match && (
+                      {n.forecast && (
+                        <p className="muted" style={{ marginTop: 6 }}>
+                          Forecast: <b>24h low {n.forecast.minTemp24hC}°C</b> · Wind {n.forecast.windKmh} km/h
+                        </p>
+                      )}
+                      {candidates.length > 1 ? (
+                        <div style={{ marginTop: 8 }}>
+                          <select
+                            className="hub-select"
+                            value={matchedStock?.id || ''}
+                            onChange={e => setSelectedHubs(prev => ({ ...prev, [n.id]: e.target.value }))}
+                          >
+                            {candidates.map(c => (
+                              <option key={c.stock.id} value={c.stock.id}>
+                                {c.stock.point} ({c.stock.warmth || 'med'} · {c.stock.size || 'std'} · {c.stock.qtyAvailable} avail{c.distanceKm != null ? ` · ${c.distanceKm} km` : ''})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : matchedStock && (
                         <p className="muted" style={{ marginTop: 8 }}>
-                          Pickup at <b>{m.match.stock.point}</b> ({m.match.stock.qtyAvailable} avail)
+                          Pickup: <b>{matchedStock.point}</b> · {matchedStock.warmth || 'medium'} · {matchedStock.size || 'std'} ({matchedStock.qtyAvailable} avail)
+                          {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>Under-insulated</span>}
                         </p>
                       )}
                       <RouteMap
                         shelterName={n.shelter}
                         shelterLocation={n.location}
+                        shelterLat={n.lat}
+                        shelterLng={n.lng}
                         pickupName={matchedStock?.point}
                         pickupLocation={matchedStock?.location}
+                        pickupLat={matchedStock?.lat}
+                        pickupLng={matchedStock?.lng}
                       />
                       {n.status === 'open' && maxClaimable > 0 && (
-                        <div className="claim-bar">
-                          <input
-                            type="number"
-                            className="qty-box"
-                            min={1}
-                            max={maxClaimable}
-                            value={claimQtys[n.id] ?? maxClaimable}
-                            onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
-                          />
-                          <button onClick={() => claim(n, maxClaimable)}>
-                            Start run · {claimQtys[n.id] ?? maxClaimable}/{remaining}
-                          </button>
-                        </div>
+                        <>
+                          <div className="claim-bar">
+                            <input
+                              type="number"
+                              className="qty-box"
+                              min={1}
+                              max={maxClaimable}
+                              value={currentQty}
+                              onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
+                            />
+                            <button onClick={() => claim(n, matchedStock, defaultQty)}>
+                              Start run · {currentQty}/{remaining}
+                            </button>
+                          </div>
+                          {vehicleCap && Number(currentQty) > vehicleCap && (
+                            <p className="muted" style={{ color: 'var(--coral)', marginTop: 4 }}>
+                              Exceeds selected vehicle capacity ({vehicleCap})
+                            </p>
+                          )}
+                        </>
                       )}
                       {n.status === 'open' && remaining === 0 && <p className="muted" style={{ marginTop: 10 }}>All items claimed and en route.</p>}
-                      {n.status === 'open' && remaining > 0 && maxClaimable === 0 && <p className="muted" style={{ marginTop: 10 }}>Waiting for collection hub stock of {n.item}.</p>}
+                      {n.status === 'open' && remaining > 0 && maxClaimable === 0 && <p className="muted" style={{ marginTop: 10 }}>Waiting for compatible ({n.minWarmth || 'medium'} / {n.size || 'any'}) stock of {n.item}.</p>}
                     </article>
                   );
                 })}
@@ -652,13 +769,48 @@ export default function App() {
 
             <section className="card" style={{ marginTop: 18 }}>
               <h3 style={{ marginBottom: 10 }}>Post new supply request</h3>
-              <form className="inline-form" onSubmit={e => { e.preventDefault(); act(() => api('/api/needs', needForm, token)); }}>
-                <input placeholder={user.orgName || 'Shelter name'} value={needForm.shelter} onChange={e => setNeedForm({ ...needForm, shelter: e.target.value })} />
-                <select value={needForm.item} onChange={e => setNeedForm({ ...needForm, item: e.target.value })}><option>blankets</option><option>jackets</option><option>sweaters</option></select>
-                <select value={needForm.urgency} onChange={e => setNeedForm({ ...needForm, urgency: e.target.value })}><option value="high">High urgency</option><option value="medium">Medium urgency</option><option value="low">Low urgency</option></select>
-                <input type="number" min="1" value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
-                <input placeholder="Location" value={needForm.location} onChange={e => setNeedForm({ ...needForm, location: e.target.value })} />
-                <button>Post request</button>
+              <form className="form-stack" onSubmit={e => { e.preventDefault(); act(() => api('/api/needs', needForm, token)); }}>
+                <div className="inline-form">
+                  <input placeholder={user.orgName || 'Shelter name'} value={needForm.shelter} onChange={e => setNeedForm({ ...needForm, shelter: e.target.value })} />
+                  <select value={needForm.item} onChange={e => setNeedForm({ ...needForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
+                    <option value="blankets">Blankets</option>
+                    <option value="jackets">Jackets</option>
+                    <option value="sweaters">Sweaters</option>
+                  </select>
+                  <select value={needForm.urgency} onChange={e => setNeedForm({ ...needForm, urgency: e.target.value })}>
+                    <option value="high">High urgency</option>
+                    <option value="medium">Medium urgency</option>
+                    <option value="low">Low urgency</option>
+                  </select>
+                  <select value={needForm.minWarmth} onChange={e => setNeedForm({ ...needForm, minWarmth: e.target.value })}>
+                    <option value="heavy">Heavy / Thermal warmth</option>
+                    <option value="medium">Medium warmth</option>
+                    <option value="light">Light / Thin</option>
+                  </select>
+                  <select value={needForm.size} onChange={e => setNeedForm({ ...needForm, size: e.target.value })}>
+                    <option value="any">Any size</option>
+                    {needForm.item === 'blankets' ? (
+                      <>
+                        <option value="single">Single blanket</option>
+                        <option value="double">Double / Family</option>
+                        <option value="kids">Kids blanket</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="adult">Adult</option>
+                        <option value="kids">Kids</option>
+                      </>
+                    )}
+                  </select>
+                  <input type="number" min="1" placeholder="Qty" value={needForm.qtyNeeded} onChange={e => setNeedForm({ ...needForm, qtyNeeded: e.target.value })} />
+                </div>
+                <MapLocationPicker
+                  location={needForm.location}
+                  lat={needForm.lat}
+                  lng={needForm.lng}
+                  onChange={loc => setNeedForm(f => ({ ...f, ...loc }))}
+                />
+                <button type="submit">Post request</button>
               </form>
             </section>
           </>
@@ -671,8 +823,12 @@ export default function App() {
               <div className="grid">
                 {myHubStock.map(s => (
                   <article key={s.id} className="card">
-                    <h3>{s.point}</h3>
+                    <div className="row">
+                      <h3>{s.point}</h3>
+                      <span className="tag">{s.warmth || 'medium'} · {s.size || 'std'}</span>
+                    </div>
                     <p className="muted"><b>{s.qtyAvailable}</b> {s.item} available · <b>{s.qtyReserved}</b> reserved · {s.location}</p>
+                    {s.spec && <p className="muted">{s.spec}</p>}
                     <div className="seg-meter">
                       <div style={{ width: `${pct(s.qtyReserved, s.qtyAvailable + s.qtyReserved)}%` }} />
                     </div>
@@ -689,13 +845,66 @@ export default function App() {
             </section>
 
             <section className="card" style={{ marginTop: 18 }}>
-              <h3 style={{ marginBottom: 10 }}>Add donated stock</h3>
-              <form className="inline-form" onSubmit={e => { e.preventDefault(); act(() => api('/api/stock', stockForm, token)); }}>
-                <input placeholder={user.orgName || 'Collection hub'} value={stockForm.point} onChange={e => setStockForm({ ...stockForm, point: e.target.value })} />
-                <select value={stockForm.item} onChange={e => setStockForm({ ...stockForm, item: e.target.value })}><option>blankets</option><option>jackets</option><option>sweaters</option></select>
-                <input type="number" min="1" value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
-                <input placeholder="Location" value={stockForm.location} onChange={e => setStockForm({ ...stockForm, location: e.target.value })} />
-                <button>Add stock</button>
+              <div className="row" style={{ marginBottom: 10 }}>
+                <div>
+                  <h3>Add donated stock</h3>
+                  <p className="muted">Optional: scan a donated blanket/jacket with AI to pre-fill type, warmth & size — you review before adding.</p>
+                </div>
+                <label className="upload-link">
+                  <Icon name="camera" size={15} />
+                  {aiScan.loading ? 'Scanning...' : 'Scan item with AI'}
+                  <input type="file" accept="image/*" onChange={e => scanDonationPhoto(e.target.files[0])} />
+                </label>
+              </div>
+
+              {aiScan.suggestion && (
+                <div className="ai-suggest-box">
+                  <div>
+                    <b>AI suggestion applied (review & edit below):</b> {aiScan.suggestion.item} · {aiScan.suggestion.warmth} warmth · {aiScan.suggestion.size}
+                    <div className="muted">{aiScan.suggestion.reason}</div>
+                  </div>
+                  <button type="button" className="ghost" onClick={() => setAiScan({ loading: false, suggestion: null, labels: [], error: '' })}>Dismiss</button>
+                </div>
+              )}
+              {aiScan.error && <p className="muted" style={{ color: 'var(--warn)', marginBottom: 8 }}>{aiScan.error}</p>}
+
+              <form className="form-stack" onSubmit={e => { e.preventDefault(); act(async () => { await api('/api/stock', stockForm, token); setAiScan({ loading: false, suggestion: null, labels: [], error: '' }); }); }}>
+                <div className="inline-form">
+                  <input placeholder={user.orgName || 'Collection hub'} value={stockForm.point} onChange={e => setStockForm({ ...stockForm, point: e.target.value })} />
+                  <select value={stockForm.item} onChange={e => setStockForm({ ...stockForm, item: e.target.value, size: e.target.value === 'blankets' ? 'single' : 'adult' })}>
+                    <option value="blankets">Blankets</option>
+                    <option value="jackets">Jackets</option>
+                    <option value="sweaters">Sweaters</option>
+                  </select>
+                  <select value={stockForm.warmth} onChange={e => setStockForm({ ...stockForm, warmth: e.target.value })}>
+                    <option value="heavy">Heavy / Thermal</option>
+                    <option value="medium">Medium</option>
+                    <option value="light">Light / Thin</option>
+                  </select>
+                  <select value={stockForm.size} onChange={e => setStockForm({ ...stockForm, size: e.target.value })}>
+                    {stockForm.item === 'blankets' ? (
+                      <>
+                        <option value="single">Single blanket</option>
+                        <option value="double">Double / Family</option>
+                        <option value="kids">Kids blanket</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="adult">Adult</option>
+                        <option value="kids">Kids</option>
+                      </>
+                    )}
+                  </select>
+                  <input placeholder="Spec (e.g. 220cm wool)" value={stockForm.spec} onChange={e => setStockForm({ ...stockForm, spec: e.target.value })} />
+                  <input type="number" min="1" placeholder="Qty" value={stockForm.qtyAvailable} onChange={e => setStockForm({ ...stockForm, qtyAvailable: e.target.value })} />
+                </div>
+                <MapLocationPicker
+                  location={stockForm.location}
+                  lat={stockForm.lat}
+                  lng={stockForm.lng}
+                  onChange={loc => setStockForm(f => ({ ...f, ...loc }))}
+                />
+                <button type="submit">Add stock</button>
               </form>
             </section>
           </>

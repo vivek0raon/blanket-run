@@ -6,7 +6,9 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { matches } from './store.js';
 import { createMemoryRepo, createDynamoRepo } from './dynamo.js';
-import { verifyDeliveryPhotoS3 } from './rekognition.js';
+import { verifyDeliveryPhotoS3, classifyDonationPhoto } from './rekognition.js';
+import { fetchPointForecast } from './weather.js';
+import { resolveCoords } from './geo.js';
 import {
   attachUser,
   requireAuth,
@@ -20,7 +22,14 @@ import {
   VALID_ROLES,
 } from './auth.js';
 
-export async function createServerApp({ repo: customRepo, startSweeper = true, uploadProofS3, verifyPhoto = verifyDeliveryPhotoS3 } = {}) {
+export async function createServerApp({
+  repo: customRepo,
+  startSweeper = true,
+  uploadProofS3,
+  verifyPhoto = verifyDeliveryPhotoS3,
+  analyzeDonation = classifyDonationPhoto,
+  fetchForecast = fetchPointForecast,
+} = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '4mb' }));
@@ -158,15 +167,19 @@ export async function createServerApp({ repo: customRepo, startSweeper = true, u
     res.json(state.weather);
   }));
   app.post('/api/weather/live', requireAuth, wrap(async (_req, res) => {
-    const url = 'https://api.open-meteo.com/v1/forecast?latitude=23.3441&longitude=85.3096&current=temperature_2m';
-    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return res.status(502).json({ error: 'Live weather fetch failed' });
-    const data = await r.json();
-    const tempC = Number(data?.current?.temperature_2m);
-    if (!Number.isFinite(tempC)) return res.status(502).json({ error: 'Invalid live weather reading' });
-    state = await repo.setWeather(Math.round(tempC * 10) / 10);
+    const cityFc = await fetchForecast({ lat: 23.3441, lng: 85.3096 }).catch(() => null);
+    if (!cityFc) return res.status(502).json({ error: 'Live weather fetch failed' });
+
+    const forecastMap = {};
+    for (const n of state.needs) {
+      if (n.status !== 'open') continue;
+      const c = resolveCoords(n.shelter, n.location, n.lat, n.lng);
+      const fc = await fetchForecast({ lat: c.lat, lng: c.lng }).catch(() => null);
+      if (fc) forecastMap[n.id] = fc;
+    }
+    state = await repo.setNeedForecasts(forecastMap, cityFc.currentTempC);
     emit();
-    res.json({ ...state.weather, source: 'open-meteo' });
+    res.json({ ...state.weather, source: 'open-meteo', forecastCount: Object.keys(forecastMap).length });
   }));
   app.post('/api/settings/ttl', requireAuth, wrap(async (req, res) => {
     const ttlMs = Number(req.body?.ttlMs);
@@ -179,23 +192,51 @@ export async function createServerApp({ repo: customRepo, startSweeper = true, u
   }));
   app.post('/api/needs', requireAuth, requireRole('shelter'), wrap(async (req, res) => {
     const shelter = req.user.orgName || req.body.shelter;
-    const { item, qtyNeeded, urgency } = req.body;
+    const { item, qtyNeeded, urgency, minWarmth, size, lat, lng } = req.body;
     const location = req.body.location || req.user.location || '';
-    if (!shelter || !item || !qtyNeeded) return res.status(400).json({ error: 'shelter, item, qtyNeeded required' });
-    const out = await repo.addNeed({ shelter, item, qtyNeeded, urgency, location });
+    if (!shelter || !item || !qtyNeeded || +qtyNeeded <= 0) {
+      return res.status(400).json({ error: 'shelter, item, and positive qtyNeeded required' });
+    }
+    const coords = resolveCoords(shelter, location, lat, lng);
+    const forecast = Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+      ? await fetchForecast({ lat: coords.lat, lng: coords.lng }).catch(() => null)
+      : null;
+    const out = await repo.addNeed({
+      shelter,
+      item,
+      qtyNeeded,
+      urgency,
+      minWarmth,
+      size,
+      location,
+      lat: coords.lat,
+      lng: coords.lng,
+      forecast,
+    });
     state = out.state;
     emit();
     res.status(201).json(out.need);
   }));
   app.post('/api/stock', requireAuth, requireRole('hub'), wrap(async (req, res) => {
     const point = req.user.orgName || req.body.point;
-    const { item, qtyAvailable } = req.body;
+    const { item, qtyAvailable, warmth, size, spec, lat, lng } = req.body;
     const location = req.body.location || req.user.location || '';
-    if (!point || !item || !qtyAvailable) return res.status(400).json({ error: 'point, item, qtyAvailable required' });
-    const out = await repo.addStock({ point, item, qtyAvailable, location });
+    if (!point || !item || !qtyAvailable || +qtyAvailable <= 0) {
+      return res.status(400).json({ error: 'point, item, and positive qtyAvailable required' });
+    }
+    const out = await repo.addStock({ point, item, qtyAvailable, warmth, size, spec, location, lat, lng });
     state = out.state;
     emit();
     res.status(201).json(out.stock);
+  }));
+  app.post('/api/stock/analyze', requireAuth, requireRole('hub', 'volunteer'), wrap(async (req, res) => {
+    const { image } = req.body || {};
+    const m = /^data:(image\/(png|jpeg|webp));base64,(.+)$/.exec(image || '');
+    if (!m) return res.status(400).json({ error: 'Send a PNG/JPEG/WebP photo' });
+    const buf = Buffer.from(m[3], 'base64');
+    if (buf.length > 3 * 1024 * 1024) return res.status(400).json({ error: 'Photo over 3MB' });
+    const out = await analyzeDonation({ buf, region: process.env.AWS_REGION || 'us-east-1' });
+    res.json(out);
   }));
   app.post('/api/runs/claim', requireAuth, requireRole('volunteer'), wrap(async (req, res) => {
     const out = await repo.claimRun({

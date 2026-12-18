@@ -105,3 +105,44 @@ test('two volunteers can split a need with partial claims', () => {
   const r3 = claimRun(s, { needId: 'need-1', stockId: 'stock-1', qty: 1, volunteer: 'Extra' });
   assert.equal(r3.status, 400);
 });
+
+test('per-location weather forecast breaks ties by colder overnight low and wind', () => {
+  const s = seed();
+  s.needs = [
+    { id: 'n-warm', shelter: 'Shelter A', item: 'blankets', qtyNeeded: 20, qtyDelivered: 0, urgency: 'high', minWarmth: 'heavy', size: 'single', location: 'Ranchi', lat: 23.35, lng: 85.33, status: 'open', forecast: { currentTempC: 10, minTemp24hC: 8, windKmh: 6 } },
+    { id: 'n-cold', shelter: 'Shelter B', item: 'blankets', qtyNeeded: 20, qtyDelivered: 0, urgency: 'high', minWarmth: 'heavy', size: 'single', location: 'Kanke', lat: 23.41, lng: 85.31, status: 'open', forecast: { currentTempC: 10, minTemp24hC: 4, windKmh: 16 } },
+  ];
+  const m = matches(s);
+  assert.equal(m[0].needId, 'n-cold', 'colder 24h min forecast ranks first');
+
+  // Equal minTemp24hC -> higher wind speed wins tie-breaker
+  s.needs[0].forecast = { currentTempC: 10, minTemp24hC: 7, windKmh: 22 };
+  s.needs[1].forecast = { currentTempC: 10, minTemp24hC: 7, windKmh: 5 };
+  const m2 = matches(s);
+  assert.equal(m2[0].needId, 'n-warm', 'higher wind chill wins equal-temp tie');
+});
+
+test('thermal matching saves heavy blankets for cold urgent needs and blocks light/size mismatches', () => {
+  const s = seed();
+  s.weather.tempC = 4;
+  s.needs = [
+    { id: 'n-cold-high', shelter: 'Ranchi Station', item: 'blankets', qtyNeeded: 20, qtyDelivered: 0, urgency: 'high', minWarmth: 'heavy', size: 'single', location: 'Ranchi', lat: 23.3556, lng: 85.3340, status: 'open' },
+    { id: 'n-mild-low', shelter: 'Indoor Hall', item: 'blankets', qtyNeeded: 20, qtyDelivered: 0, urgency: 'low', minWarmth: 'light', size: 'single', location: 'Mesra', lat: 23.4123, lng: 85.4399, status: 'open' },
+  ];
+  s.stock = [
+    { id: 's-heavy', point: 'Hub Heavy', item: 'blankets', qtyAvailable: 20, qtyReserved: 0, warmth: 'heavy', size: 'single', lat: 23.4123, lng: 85.4399 },
+    { id: 's-light', point: 'Hub Light', item: 'blankets', qtyAvailable: 20, qtyReserved: 0, warmth: 'light', size: 'single', lat: 23.3556, lng: 85.3340 },
+    { id: 's-kids', point: 'Hub Kids', item: 'blankets', qtyAvailable: 20, qtyReserved: 0, warmth: 'heavy', size: 'kids', lat: 23.3556, lng: 85.3340 },
+  ];
+  const m = matches(s);
+  const coldMatch = m.find(x => x.needId === 'n-cold-high').match;
+  const mildMatch = m.find(x => x.needId === 'n-mild-low').match;
+  assert.equal(coldMatch.stock.id, 's-heavy', 'freezing high-urgency need gets heavy blankets');
+  assert.equal(mildMatch.stock.id, 's-light', 'mild low-urgency need gets light blankets, preserving heavy');
+
+  const badThermal = claimRun(s, { needId: 'n-cold-high', stockId: 's-light', qty: 10, volunteer: 'V' });
+  assert.equal(badThermal.status, 400);
+
+  const badSize = claimRun(s, { needId: 'n-cold-high', stockId: 's-kids', qty: 10, volunteer: 'V' });
+  assert.equal(badSize.status, 400);
+});

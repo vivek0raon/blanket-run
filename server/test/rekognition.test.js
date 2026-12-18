@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { verifyDeliveryPhotoS3 } from '../src/rekognition.js';
+import { verifyDeliveryPhotoS3, classifyDonationPhoto } from '../src/rekognition.js';
 import { createServerApp } from '../src/index.js';
 import { createMemoryRepo } from '../src/dynamo.js';
 
@@ -140,6 +140,73 @@ test('POST /api/runs/:id/proof persists Rekognition verified true/false/null and
     const r3 = await res3.json();
     assert.equal(r3.proofVerified, null);
     assert.deepEqual(r3.proofLabels, []);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('POST /api/stock/analyze suggests item, warmth, and size without directly adding stock', async () => {
+  const mockAnalyze = async ({ buf }) => {
+    const text = buf.toString('utf8');
+    if (text === 'fail') return classifyDonationPhoto({ buf, client: { async send() { throw new Error('offline'); } } });
+    if (text === 'kids') {
+      return classifyDonationPhoto({
+        buf,
+        client: { async send() { return { Labels: [{ Name: 'Winter Coat', Confidence: 92 }, { Name: 'Child', Confidence: 88 }] }; } },
+      });
+    }
+    return classifyDonationPhoto({
+      buf,
+      client: { async send() { return { Labels: [{ Name: 'Quilt', Confidence: 95 }, { Name: 'Blanket', Confidence: 93 }, { Name: 'Bedding', Confidence: 90 }] }; } },
+    });
+  };
+
+  const srv = await createServerApp({
+    repo: createMemoryRepo(),
+    startSweeper: false,
+    analyzeDonation: mockAnalyze,
+  });
+  await new Promise(resolve => srv.http.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.http.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const hub = await (await fetch(`${base}/api/auth/demo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ personaId: 'user-bit-hub' }),
+    })).json();
+
+    const toImg = str => `data:image/png;base64,${Buffer.from(str).toString('base64')}`;
+
+    const qRes = await (await fetch(`${base}/api/stock/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hub.token}` },
+      body: JSON.stringify({ image: toImg('quilt') }),
+    })).json();
+    assert.deepEqual(qRes.suggestion.item, 'blankets');
+    assert.deepEqual(qRes.suggestion.warmth, 'heavy');
+    assert.deepEqual(qRes.suggestion.size, 'double');
+
+    const kRes = await (await fetch(`${base}/api/stock/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hub.token}` },
+      body: JSON.stringify({ image: toImg('kids') }),
+    })).json();
+    assert.equal(kRes.suggestion.item, 'jackets');
+    assert.equal(kRes.suggestion.warmth, 'heavy');
+    assert.equal(kRes.suggestion.size, 'kids');
+
+    const fRes = await (await fetch(`${base}/api/stock/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hub.token}` },
+      body: JSON.stringify({ image: toImg('fail') }),
+    })).json();
+    assert.equal(fRes.suggestion, null);
+
+    // Ensure stock was NOT mutated automatically by analyze
+    const st = await (await fetch(`${base}/api/state`, { headers: { Authorization: `Bearer ${hub.token}` } })).json();
+    assert.equal(st.stock.length, 2);
   } finally {
     await srv.close();
   }

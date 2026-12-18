@@ -642,6 +642,70 @@ input:focus, select:focus {
 .tag.ai-warn { background: #fef3c7; color: #b45309; }
 .tag.ai-unavail { background: #e2e8f0; color: #475569; }
 
+/* Dual-segment progress bar (Delivered green + In-transit coral) */
+.dual-meter {
+  height: 8px;
+  border-radius: 999px;
+  background: #e9eef5;
+  overflow: hidden;
+  display: flex;
+  margin: 10px 0;
+}
+.m-deliv { height: 100%; background: linear-gradient(135deg, #10b981, #059669); transition: width 0.25s ease; }
+.m-transit { height: 100%; background: var(--coral-grad); transition: width 0.25s ease; }
+
+/* Vehicle capacity & preset chip buttons */
+.chip-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  color: var(--ink-muted);
+  border: 1px solid var(--border-strong);
+  box-shadow: none;
+}
+.chip-btn:hover { background: var(--surface-muted); color: var(--ink); transform: none; box-shadow: none; }
+.chip-btn.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+.hub-select { width: 100%; font-size: 13px; padding: 8px 10px; }
+
+/* OpenStreetMap Leaflet Picker */
+.osm-picker {
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  border-radius: 14px;
+  padding: 10px;
+}
+.osm-search-row { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.osm-search-row input { flex: 1 1 200px; }
+.osm-map-box { height: 210px; width: 100%; border-radius: 10px; overflow: hidden; border: 1px solid var(--border-strong); z-index: 1; }
+.osm-pin-wrap { background: transparent; border: 0; }
+.osm-pin-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #f97316;
+  border: 3px solid #fff;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* AI Donation Sorter Suggestion Box */
+.ai-suggest-box {
+  background: var(--ok-soft);
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
 /* Demo Controls Drawer */
 .demo-drawer {
   display: grid;

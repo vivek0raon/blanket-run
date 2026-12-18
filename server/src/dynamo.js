@@ -8,9 +8,10 @@ import {
   BatchWriteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, pushEvent, DEFAULT_CLAIM_TTL_MS, COLD_WAVE_THRESHOLD_C } from './store.js';
+import { seed, claimRun as memClaim, advanceRun as memAdvance, expireStaleClaims as memExpire, pushEvent, validateClaimCompatibility, DEFAULT_CLAIM_TTL_MS, COLD_WAVE_THRESHOLD_C } from './store.js';
 import { DEMO_USERS, sanitizeUser } from './auth.js';
 import { VERIFIED_LABELS } from './rekognition.js';
+import { resolveCoords, requiredWarmthForNeed, defaultSizeForItem } from './geo.js';
 
 function proofEventText({ volunteer, proofStorage, proofVerified, proofLabels }) {
   if (proofVerified === true) {
@@ -58,23 +59,61 @@ export function createMemoryRepo() {
     },
     async setWeather(tempC) {
       state.weather = { ...state.weather, tempC };
+      for (const n of state.needs) delete n.forecast;
       pushEvent(state, 'weather', `${state.weather.city || 'Ranchi'} temp set to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`);
+      return state;
+    },
+    async setNeedForecasts(forecastByNeedId, cityTempC) {
+      if (Number.isFinite(cityTempC)) state.weather = { ...state.weather, tempC: cityTempC };
+      for (const n of state.needs) {
+        if (forecastByNeedId[n.id]) n.forecast = forecastByNeedId[n.id];
+      }
+      pushEvent(state, 'weather', `Synced live 24h Open-Meteo forecasts for ${Object.keys(forecastByNeedId).length} shelter locations`);
       return state;
     },
     async setTtl(ttlMs) {
       state.claimTtlMs = ttlMs;
       return state;
     },
-    async addNeed({ shelter, item, qtyNeeded, urgency, location }) {
-      const need = { id: `need-${Date.now()}`, shelter, item, qtyNeeded: +qtyNeeded, qtyDelivered: 0, urgency: urgency || 'medium', location: location || '', status: 'open' };
+    async addNeed({ shelter, item, qtyNeeded, urgency, minWarmth, size, location, lat, lng, forecast }) {
+      const coords = resolveCoords(shelter, location, lat, lng);
+      const urg = urgency || 'medium';
+      const need = {
+        id: `need-${Date.now()}`,
+        shelter,
+        item,
+        qtyNeeded: +qtyNeeded,
+        qtyDelivered: 0,
+        urgency: urg,
+        minWarmth: minWarmth || requiredWarmthForNeed({ urgency: urg }, state.weather?.tempC ?? 12),
+        size: size || 'any',
+        location: location || '',
+        lat: coords.lat,
+        lng: coords.lng,
+        ...(forecast ? { forecast } : {}),
+        status: 'open',
+      };
       state.needs.unshift(need);
-      pushEvent(state, 'need', `${shelter} posted need: ${need.qtyNeeded} ${item} (${need.urgency})`);
+      pushEvent(state, 'need', `${shelter} posted need: ${need.qtyNeeded} ${item} (${need.urgency}, ${need.minWarmth})`);
       return { need, state };
     },
-    async addStock({ point, item, qtyAvailable, location }) {
-      const stock = { id: `stock-${Date.now()}`, point, item, qtyAvailable: +qtyAvailable, qtyReserved: 0, location: location || '' };
+    async addStock({ point, item, qtyAvailable, warmth, size, spec, location, lat, lng }) {
+      const coords = resolveCoords(point, location, lat, lng);
+      const stock = {
+        id: `stock-${Date.now()}`,
+        point,
+        item,
+        qtyAvailable: +qtyAvailable,
+        qtyReserved: 0,
+        warmth: warmth || 'medium',
+        size: size || defaultSizeForItem(item),
+        spec: spec || '',
+        location: location || '',
+        lat: coords.lat,
+        lng: coords.lng,
+      };
       state.stock.unshift(stock);
-      pushEvent(state, 'stock', `${point} added ${stock.qtyAvailable} ${item}`);
+      pushEvent(state, 'stock', `${point} added ${stock.qtyAvailable} ${stock.warmth} ${item}`);
       return { stock, state };
     },
     async claimRun(input) {
@@ -334,9 +373,43 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         UpdateExpression: 'SET weather = :w, claimTtlMs = if_not_exists(claimTtlMs, :ttl)',
         ExpressionAttributeValues: { ':w': weather, ':ttl': DEFAULT_CLAIM_TTL_MS },
       }));
+      for (const n of state.needs) {
+        if (n.forecast) {
+          await db.send(new UpdateCommand({
+            TableName: tableName,
+            Key: { pk: 'NEED', sk: n.id },
+            UpdateExpression: 'REMOVE forecast',
+          }));
+        }
+      }
       await recordActivity({
         type: 'weather',
         text: `${weather.city || 'Ranchi'} temp set to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`,
+      });
+      return loadState();
+    },
+    async setNeedForecasts(forecastByNeedId, cityTempC) {
+      const state = await loadState();
+      if (Number.isFinite(cityTempC)) {
+        const weather = { ...state.weather, tempC: cityTempC };
+        await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'META', sk: 'CONFIG' },
+          UpdateExpression: 'SET weather = :w, claimTtlMs = if_not_exists(claimTtlMs, :ttl)',
+          ExpressionAttributeValues: { ':w': weather, ':ttl': DEFAULT_CLAIM_TTL_MS },
+        }));
+      }
+      for (const [needId, fc] of Object.entries(forecastByNeedId)) {
+        await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'NEED', sk: needId },
+          UpdateExpression: 'SET forecast = :f',
+          ExpressionAttributeValues: { ':f': fc },
+        }));
+      }
+      await recordActivity({
+        type: 'weather',
+        text: `Synced live 24h Open-Meteo forecasts for ${Object.keys(forecastByNeedId).length} shelter locations`,
       });
       return loadState();
     },
@@ -350,16 +423,24 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       }));
       return loadState();
     },
-    async addNeed({ shelter, item, qtyNeeded, urgency, location }) {
+    async addNeed({ shelter, item, qtyNeeded, urgency, minWarmth, size, location, lat, lng, forecast }) {
       const qty = +qtyNeeded;
+      const coords = resolveCoords(shelter, location, lat, lng);
+      const urg = urgency || 'medium';
+      const cur = await loadState();
       const need = {
         id: `need-${Date.now()}`,
         shelter,
         item,
         qtyNeeded: qty,
         qtyDelivered: 0,
-        urgency: urgency || 'medium',
+        urgency: urg,
+        minWarmth: minWarmth || requiredWarmthForNeed({ urgency: urg }, cur.weather?.tempC ?? 12),
+        size: size || 'any',
         location: location || '',
+        lat: coords.lat,
+        lng: coords.lng,
+        ...(forecast ? { forecast } : {}),
         status: 'open',
         createdAt: new Date().toISOString(),
       };
@@ -367,28 +448,35 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         TableName: tableName,
         Item: { pk: 'NEED', sk: need.id, ...need, qtyInFlight: 0, qtyRemaining: qty },
       }));
-      await recordActivity({ type: 'need', text: `${shelter} posted need: ${qty} ${item} (${need.urgency})` });
+      await recordActivity({ type: 'need', text: `${shelter} posted need: ${qty} ${item} (${need.urgency}, ${need.minWarmth})` });
       return { need, state: await loadState() };
     },
-    async addStock({ point, item, qtyAvailable, location }) {
+    async addStock({ point, item, qtyAvailable, warmth, size, spec, location, lat, lng }) {
+      const coords = resolveCoords(point, location, lat, lng);
       const stock = {
         id: `stock-${Date.now()}`,
         point,
         item,
         qtyAvailable: +qtyAvailable,
         qtyReserved: 0,
+        warmth: warmth || 'medium',
+        size: size || defaultSizeForItem(item),
+        spec: spec || '',
         location: location || '',
+        lat: coords.lat,
+        lng: coords.lng,
         createdAt: new Date().toISOString(),
       };
       await db.send(new PutCommand({
         TableName: tableName,
         Item: { pk: 'STOCK', sk: stock.id, ...stock },
       }));
-      await recordActivity({ type: 'stock', text: `${point} added ${stock.qtyAvailable} ${item}` });
+      await recordActivity({ type: 'stock', text: `${point} added ${stock.qtyAvailable} ${stock.warmth} ${item}` });
       return { stock, state: await loadState() };
     },
-    async claimRun({ needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp }) {
+    async claimRun({ needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp, allowSubstitute = false }) {
       const { changed: expiredChanged } = await expireStale(now);
+      const curState = await loadState();
       const [{ Item: need }, { Item: stock }, { Item: meta }] = await Promise.all([
         db.send(new GetCommand({ TableName: tableName, Key: { pk: 'NEED', sk: needId } })),
         db.send(new GetCommand({ TableName: tableName, Key: { pk: 'STOCK', sk: stockId } })),
@@ -396,6 +484,11 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       ]);
       if (!need || !stock) return { error: 'Need or stock not found', status: 404, expiredChanged };
       if (need.item !== stock.item) return { error: 'Item mismatch', status: 400, expiredChanged };
+      const compatErr = validateClaimCompatibility(need, stock, curState, { allowSubstitute });
+      if (compatErr) {
+        await recordActivity({ type: 'blocked', text: `Blocked mismatched claim by ${volunteer || 'Volunteer'}: ${compatErr.error}`, incBlocked: 1 });
+        return { ...compatErr, expiredChanged, state: await loadState() };
+      }
       const remaining = need.qtyRemaining ?? Math.max(0, need.qtyNeeded - need.qtyDelivered - (need.qtyInFlight || 0));
       if (qty <= 0 || qty > remaining) {
         await recordActivity({ type: 'blocked', text: `Blocked claim by ${volunteer || 'Volunteer'} (${qty} requested, ${remaining} needed)`, incBlocked: 1 });

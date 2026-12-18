@@ -1,14 +1,73 @@
+import {
+  WARMTH_RANK,
+  resolveCoords,
+  distanceKm,
+  requiredWarmthForNeed,
+  defaultSizeForItem,
+  isSizeCompatible,
+} from './geo.js';
+
 export const DEFAULT_CLAIM_TTL_MS = 15 * 60 * 1000;
 export const COLD_WAVE_THRESHOLD_C = 8;
 
 export const seed = () => ({
   needs: [
-    { id: 'need-1', shelter: 'Night Shelter, Ranchi Station', item: 'blankets', qtyNeeded: 50, qtyDelivered: 0, urgency: 'high', location: 'Ranchi', status: 'open' },
-    { id: 'need-2', shelter: 'Old Age Home, Bariatu', item: 'jackets', qtyNeeded: 30, qtyDelivered: 0, urgency: 'medium', location: 'Ranchi', status: 'open' },
+    {
+      id: 'need-1',
+      shelter: 'Night Shelter, Ranchi Station',
+      item: 'blankets',
+      qtyNeeded: 50,
+      qtyDelivered: 0,
+      urgency: 'high',
+      minWarmth: 'heavy',
+      size: 'single',
+      location: 'Ranchi Station',
+      lat: 23.3556,
+      lng: 85.3340,
+      status: 'open',
+    },
+    {
+      id: 'need-2',
+      shelter: 'Old Age Home, Bariatu',
+      item: 'jackets',
+      qtyNeeded: 30,
+      qtyDelivered: 0,
+      urgency: 'medium',
+      minWarmth: 'medium',
+      size: 'adult',
+      location: 'Bariatu, Ranchi',
+      lat: 23.3965,
+      lng: 85.3490,
+      status: 'open',
+    },
   ],
   stock: [
-    { id: 'stock-1', point: 'BIT Mesra Collection Point', item: 'blankets', qtyAvailable: 60, qtyReserved: 0, location: 'Mesra' },
-    { id: 'stock-2', point: 'Community Hall, Lalpur', item: 'jackets', qtyAvailable: 40, qtyReserved: 0, location: 'Lalpur' },
+    {
+      id: 'stock-1',
+      point: 'BIT Mesra Collection Point',
+      item: 'blankets',
+      qtyAvailable: 60,
+      qtyReserved: 0,
+      warmth: 'heavy',
+      size: 'single',
+      spec: 'Wool thermal 150x220cm',
+      location: 'BIT Mesra',
+      lat: 23.4123,
+      lng: 85.4399,
+    },
+    {
+      id: 'stock-2',
+      point: 'Community Hall, Lalpur',
+      item: 'jackets',
+      qtyAvailable: 40,
+      qtyReserved: 0,
+      warmth: 'medium',
+      size: 'adult',
+      spec: 'Fleece lined',
+      location: 'Lalpur, Ranchi',
+      lat: 23.3700,
+      lng: 85.3372,
+    },
   ],
   runs: [],
   weather: { tempC: 12, city: 'Ranchi', coldWaveThresholdC: COLD_WAVE_THRESHOLD_C },
@@ -31,6 +90,16 @@ const ensureMetrics = state => {
   return state.metrics;
 };
 
+export function effectiveNeedTemp(need, state) {
+  if (need?.forecast && Number.isFinite(Number(need.forecast.minTemp24hC))) {
+    return Number(need.forecast.minTemp24hC);
+  }
+  if (need?.forecast && Number.isFinite(Number(need.forecast.currentTempC))) {
+    return Number(need.forecast.currentTempC);
+  }
+  return state.weather?.tempC ?? 12;
+}
+
 // Auto-release claimed runs whose pickup window expired so reserved stock returns to pool.
 export function expireStaleClaims(state, now = Date.now()) {
   let changed = false;
@@ -51,15 +120,49 @@ export function expireStaleClaims(state, now = Date.now()) {
   return changed;
 }
 
+export function validateClaimCompatibility(need, stock, state, { allowSubstitute = false } = {}) {
+  const nSize = need.size || 'any';
+  const sSize = stock.size || defaultSizeForItem(stock.item);
+  if (!isSizeCompatible(nSize, sSize)) {
+    return { error: `Size mismatch: shelter needs ${nSize}, hub stock is ${sSize}`, status: 400 };
+  }
+  const effTemp = effectiveNeedTemp(need, state);
+  const reqWarmth = requiredWarmthForNeed(need, effTemp);
+  const stockWarmth = stock.warmth || 'medium';
+  if (!allowSubstitute && reqWarmth === 'heavy' && stockWarmth === 'light') {
+    const heavierExists = state.stock.some(s =>
+      s.id !== stock.id &&
+      s.item === need.item &&
+      s.qtyAvailable > 0 &&
+      isSizeCompatible(nSize, s.size || defaultSizeForItem(s.item)) &&
+      (WARMTH_RANK[s.warmth || 'medium'] >= 2)
+    );
+    if (heavierExists) {
+      return {
+        error: `Thermal mismatch: ${need.shelter} needs heavy warmth (${effTemp}°C / ${need.urgency}); pick heavy/medium stock instead of light`,
+        status: 400,
+      };
+    }
+  }
+  return null;
+}
+
 // Atomic claim: in a single Node process this check-and-reserve cannot
 // interleave, so two volunteers can never reserve the same blankets.
-// (On MongoDB/DynamoDB this becomes a conditional update: qtyAvailable >= qty.)
-export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp }) {
+export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, ttlMs, now = Date.now(), otp, allowSubstitute = false }) {
   expireStaleClaims(state, now);
   const need = state.needs.find(n => n.id === needId);
   const stock = state.stock.find(s => s.id === stockId);
   if (!need || !stock) return { error: 'Need or stock not found', status: 404 };
   if (need.item !== stock.item) return { error: 'Item mismatch', status: 400 };
+
+  const compatErr = validateClaimCompatibility(need, stock, state, { allowSubstitute });
+  if (compatErr) {
+    ensureMetrics(state).claimsBlocked += 1;
+    pushEvent(state, 'blocked', `Blocked mismatched claim by ${volunteer || 'Volunteer'}: ${compatErr.error}`, new Date(now).toISOString());
+    return compatErr;
+  }
+
   const inFlight = state.runs.filter(r => r.needId === needId && isActiveRun(r)).reduce((a, r) => a + r.qty, 0);
   const remaining = need.qtyNeeded - need.qtyDelivered - inFlight;
   if (qty <= 0 || qty > remaining) {
@@ -88,7 +191,7 @@ export function claimRun(state, { needId, stockId, qty, volunteer, volunteerId, 
     expiresAt: new Date(now + effectiveTtl).toISOString(),
   };
   state.runs.push(run);
-  pushEvent(state, 'claim', `${run.volunteer} claimed ${qty} ${need.item} for ${need.shelter}`, run.createdAt);
+  pushEvent(state, 'claim', `${run.volunteer} claimed ${qty} ${need.item} (${stock.warmth || 'medium'}) for ${need.shelter}`, run.createdAt);
   return { run };
 }
 
@@ -131,23 +234,95 @@ export function priorityScore(need, state) {
   const urgency = { high: 100, medium: 60, low: 30 }[need.urgency] ?? 50;
   const inFlight = state.runs.filter(r => r.needId === need.id && isActiveRun(r)).reduce((a, r) => a + r.qty, 0);
   const uncovered = Math.max(0, need.qtyNeeded - need.qtyDelivered - inFlight);
-  const tempC = state.weather?.tempC ?? 12;
+  const tempC = effectiveNeedTemp(need, state);
   return urgency + coldWaveBoost(need, tempC) + Math.round(50 * uncovered / Math.max(1, need.qtyNeeded));
 }
-export function bestMatch(need, state) {
-  return state.stock.filter(s => s.item === need.item && s.qtyAvailable > 0)
-    .map(s => ({ stock: s, score: (s.location && need.location && s.location.toLowerCase() === need.location.toLowerCase() ? 40 : 0) + Math.min(40, s.qtyAvailable) }))
-    .sort((a, b) => b.score - a.score)[0] || null;
+
+export function rankedMatchesForNeed(need, state) {
+  const effTemp = effectiveNeedTemp(need, state);
+  const reqWarmth = requiredWarmthForNeed(need, effTemp);
+  const reqRank = WARMTH_RANK[reqWarmth] || 2;
+  const nCoords = resolveCoords(need.shelter, need.location, need.lat, need.lng);
+
+  // Check if a colder/higher-priority need for the same item still needs heavy gear
+  const urgentHeavyDemandExists = reqRank < 3 && state.needs.some(other => {
+    if (other.id === need.id || other.status !== 'open' || other.item !== need.item) return false;
+    const otherInFlight = state.runs.filter(r => r.needId === other.id && isActiveRun(r)).reduce((a, r) => a + r.qty, 0);
+    if (other.qtyNeeded - other.qtyDelivered - otherInFlight <= 0) return false;
+    return requiredWarmthForNeed(other, effectiveNeedTemp(other, state)) === 'heavy';
+  });
+
+  return state.stock
+    .filter(s => s.item === need.item && s.qtyAvailable > 0 && isSizeCompatible(need.size || 'any', s.size || defaultSizeForItem(s.item)))
+    .map(s => {
+      const sCoords = resolveCoords(s.point, s.location, s.lat, s.lng);
+      const distKm = distanceKm(nCoords, sCoords);
+      const distScore = distKm != null
+        ? Math.max(0, Math.round(45 - distKm * 2.5))
+        : (s.location && need.location && s.location.toLowerCase() === need.location.toLowerCase() ? 35 : 0);
+
+      const sWarmth = s.warmth || 'medium';
+      const sRank = WARMTH_RANK[sWarmth] || 2;
+      let thermalScore = 0;
+      let warmthFit = 'ideal';
+
+      if (sRank < reqRank) {
+        thermalScore = -35 * (reqRank - sRank);
+        warmthFit = 'underweight';
+      } else if (sRank === reqRank) {
+        thermalScore = 45;
+        warmthFit = 'ideal';
+      } else {
+        // Heavier stock than required: save heavy stock if urgent cold shelter still needs it
+        thermalScore = urgentHeavyDemandExists && sRank === 3 ? -50 : 25;
+        warmthFit = urgentHeavyDemandExists && sRank === 3 ? 'overkill' : 'warm+';
+      }
+
+      const qtyScore = Math.min(25, s.qtyAvailable);
+      return {
+        stock: s,
+        distanceKm: distKm,
+        warmthFit,
+        score: thermalScore + distScore + qtyScore,
+      };
+    })
+    .sort((a, b) => b.score - a.score);
 }
+
+export function bestMatch(need, state) {
+  return rankedMatchesForNeed(need, state)[0] || null;
+}
+
 export function matches(state) {
-  const tempC = state.weather?.tempC ?? 12;
-  return state.needs.filter(n => n.status === 'open')
-    .map(n => ({
-      needId: n.id,
-      priority: priorityScore(n, state),
-      coldBoost: coldWaveBoost(n, tempC),
-      coldWave: tempC <= COLD_WAVE_THRESHOLD_C,
-      match: bestMatch(n, state),
-    }))
-    .sort((a, b) => b.priority - a.priority);
+  return state.needs
+    .filter(n => n.status === 'open')
+    .map(n => {
+      const effTemp = effectiveNeedTemp(n, state);
+      const candidates = rankedMatchesForNeed(n, state);
+      const best = candidates[0] || null;
+      return {
+        needId: n.id,
+        priority: priorityScore(n, state),
+        coldBoost: coldWaveBoost(n, effTemp),
+        coldWave: effTemp <= COLD_WAVE_THRESHOLD_C,
+        effectiveTempC: effTemp,
+        requiredWarmth: requiredWarmthForNeed(n, effTemp),
+        forecast: n.forecast || null,
+        match: best,
+        candidates,
+      };
+    })
+    .sort((a, b) => {
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      // Forecast tie-breaker 1: colder 24h forecast minimum (or effective temp) wins
+      if (a.effectiveTempC !== b.effectiveTempC) return a.effectiveTempC - b.effectiveTempC;
+      // Forecast tie-breaker 2: higher wind speed wins
+      const aWind = a.forecast?.windKmh ?? 0;
+      const bWind = b.forecast?.windKmh ?? 0;
+      if (bWind !== aWind) return bWind - aWind;
+      // Tie-breaker 3: closer pickup hub
+      const aDist = a.match?.distanceKm ?? 999;
+      const bDist = b.match?.distanceKm ?? 999;
+      return aDist - bDist;
+    });
 }
