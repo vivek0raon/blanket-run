@@ -32,7 +32,7 @@ export async function createServerApp({
 } = {}) {
   const app = express();
   app.use(cors());
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '10mb' }));
   app.use('/api', attachUser);
 
   const http = createServer(app);
@@ -312,6 +312,13 @@ export async function createServerApp({
     emit();
     res.json({ proofUrl, proofStorage, proofLabels, proofVerified });
   }));
+
+  app.use('/api', (err, _req, res, _next) => {
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      return res.status(413).json({ error: 'Photo is too large — please use an image under 5 MB' });
+    }
+    res.status(err?.status || 500).json({ error: err?.message || 'Server error' });
+  });
 
   io.on('connection', socket => {
     socket.data.user = verifyToken(socket.handshake.auth?.token);

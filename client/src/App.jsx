@@ -16,8 +16,14 @@ const api = (path, body, token) =>
     },
     body: JSON.stringify(body || {}),
   }).then(async r => {
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Request failed');
+    const text = await r.text();
+    let d = {};
+    try {
+      d = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`Server error (${r.status})`);
+    }
+    if (!r.ok) throw new Error(d.error || `Request failed (${r.status})`);
     return d;
   });
 

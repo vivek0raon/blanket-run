@@ -18,7 +18,21 @@ const UploadIcon = () => (
 function fileToDataUrl(file, onDataUrl) {
   if (!file) return;
   const r = new FileReader();
-  r.onload = () => onDataUrl(r.result);
+  r.onload = () => {
+    const raw = r.result;
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      onDataUrl(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => onDataUrl(raw);
+    img.src = raw;
+  };
   r.readAsDataURL(file);
 }
 

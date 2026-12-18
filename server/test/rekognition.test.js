@@ -207,6 +207,16 @@ test('POST /api/stock/analyze suggests item, warmth, and size without directly a
     // Ensure stock was NOT mutated automatically by analyze
     const st = await (await fetch(`${base}/api/state`, { headers: { Authorization: `Bearer ${hub.token}` } })).json();
     assert.equal(st.stock.length, 2);
+
+    // Oversized payload returns JSON 413 instead of HTML error page
+    const hugeRes = await fetch(`${base}/api/stock/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hub.token}` },
+      body: JSON.stringify({ image: 'x'.repeat(11 * 1024 * 1024) }),
+    });
+    assert.equal(hugeRes.status, 413);
+    const hugeJson = await hugeRes.json();
+    assert.match(hugeJson.error, /too large/i);
   } finally {
     await srv.close();
   }
