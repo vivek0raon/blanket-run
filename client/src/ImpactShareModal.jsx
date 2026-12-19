@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import RaahatLogo from './RaahatLogo.jsx';
 import { t } from './i18n.js';
 
 const LIVE_URL = 'https://blanket-run.52.200.26.66.sslip.io';
@@ -285,7 +286,7 @@ export default function ImpactShareModal({ open, onClose, state, lang = 'en' }) 
         <div className="impact-card-preview">
           <div className="impact-card-head">
             <div className="impact-brand-row">
-              <div className="rail-logo" style={{ width: 34, height: 34, margin: 0, fontSize: 15 }}>R</div>
+              <RaahatLogo size={36} className="brand-svg" />
               <div>
                 <div className="impact-brand-name">{brandShort}</div>
                 <div className="impact-date">{dateLabel}</div>

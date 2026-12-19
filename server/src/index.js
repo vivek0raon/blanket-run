@@ -25,6 +25,9 @@ import {
 export async function createServerApp({
   repo: customRepo,
   startSweeper = true,
+  startWeatherSync = startSweeper,
+  weatherIntervalMs = 15 * 60 * 1000,
+  weatherInitialDelayMs = 1500,
   uploadProofS3,
   verifyPhoto = verifyDeliveryPhotoS3,
   analyzeDonation = classifyDonationPhoto,
@@ -82,6 +85,46 @@ export async function createServerApp({
         sweeping = false;
       }
     }, 1000);
+  }
+
+  let weatherSimulated = false;
+  let weatherSyncing = false;
+  let weatherInitTimer = null;
+  let weatherIntervalTimer = null;
+
+  const refreshLiveWeather = async ({ force = false } = {}) => {
+    if (weatherSyncing || (weatherSimulated && !force)) return null;
+    weatherSyncing = true;
+    try {
+      const cityFc = await fetchForecast({ lat: 23.3441, lng: 85.3096 }).catch(() => null);
+      if (!cityFc) return null;
+
+      const latestOut = await repo.getState();
+      state = latestOut.state;
+      const forecastMap = {};
+      for (const n of state.needs) {
+        if (n.status !== 'open') continue;
+        const c = resolveCoords(n.shelter, n.location, n.lat, n.lng);
+        if (!c) continue;
+        const fc = await fetchForecast({ lat: c.lat, lng: c.lng }).catch(() => null);
+        if (fc) forecastMap[n.id] = fc;
+      }
+      // If user toggled manual simulation while fetch was in flight, don't overwrite it.
+      if (weatherSimulated && !force) return null;
+      state = await repo.setNeedForecasts(forecastMap, cityFc.currentTempC);
+      emit();
+      return { ...state.weather, source: 'open-meteo', forecastCount: Object.keys(forecastMap).length };
+    } catch (e) {
+      console.error('Auto weather sync error:', e.message);
+      return null;
+    } finally {
+      weatherSyncing = false;
+    }
+  };
+
+  if (startWeatherSync) {
+    weatherInitTimer = setTimeout(() => { refreshLiveWeather(); }, weatherInitialDelayMs);
+    weatherIntervalTimer = setInterval(() => { refreshLiveWeather(); }, weatherIntervalMs);
   }
 
   // Auth routes
@@ -153,6 +196,7 @@ export async function createServerApp({
     res.json(sanitizeStateForUser(state, req.user));
   }));
   app.post('/api/reset', requireAuth, wrap(async (req, res) => {
+    weatherSimulated = false;
     state = await repo.reset();
     emit();
     res.json(sanitizeStateForUser(state, req.user));
@@ -162,24 +206,16 @@ export async function createServerApp({
     if (!Number.isFinite(tempC) || tempC < -30 || tempC > 50) {
       return res.status(400).json({ error: 'tempC must be between -30 and 50' });
     }
+    weatherSimulated = true;
     state = await repo.setWeather(Math.round(tempC * 10) / 10);
     emit();
     res.json(state.weather);
   }));
   app.post('/api/weather/live', requireAuth, wrap(async (_req, res) => {
-    const cityFc = await fetchForecast({ lat: 23.3441, lng: 85.3096 }).catch(() => null);
-    if (!cityFc) return res.status(502).json({ error: 'Live weather fetch failed' });
-
-    const forecastMap = {};
-    for (const n of state.needs) {
-      if (n.status !== 'open') continue;
-      const c = resolveCoords(n.shelter, n.location, n.lat, n.lng);
-      const fc = await fetchForecast({ lat: c.lat, lng: c.lng }).catch(() => null);
-      if (fc) forecastMap[n.id] = fc;
-    }
-    state = await repo.setNeedForecasts(forecastMap, cityFc.currentTempC);
-    emit();
-    res.json({ ...state.weather, source: 'open-meteo', forecastCount: Object.keys(forecastMap).length });
+    weatherSimulated = false;
+    const result = await refreshLiveWeather({ force: true });
+    if (!result) return res.status(502).json({ error: 'Live weather fetch failed' });
+    res.json(result);
   }));
   app.post('/api/settings/ttl', requireAuth, wrap(async (req, res) => {
     const ttlMs = Number(req.body?.ttlMs);
@@ -198,7 +234,7 @@ export async function createServerApp({
       return res.status(400).json({ error: 'shelter, item, and positive qtyNeeded required' });
     }
     const coords = resolveCoords(shelter, location, lat, lng);
-    const forecast = Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+    const forecast = coords
       ? await fetchForecast({ lat: coords.lat, lng: coords.lng }).catch(() => null)
       : null;
     const out = await repo.addNeed({
@@ -209,8 +245,8 @@ export async function createServerApp({
       minWarmth,
       size,
       location,
-      lat: coords.lat,
-      lng: coords.lng,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
       forecast,
     });
     state = out.state;
@@ -336,6 +372,8 @@ export async function createServerApp({
     repo,
     close: () => new Promise(resolve => {
       if (timer) clearInterval(timer);
+      if (weatherInitTimer) clearTimeout(weatherInitTimer);
+      if (weatherIntervalTimer) clearInterval(weatherIntervalTimer);
       io.close(() => http.close(resolve));
     }),
   };

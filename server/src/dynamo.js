@@ -88,8 +88,8 @@ export function createMemoryRepo() {
         minWarmth: minWarmth || requiredWarmthForNeed({ urgency: urg }, state.weather?.tempC ?? 12),
         size: size || 'any',
         location: location || '',
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
         ...(forecast ? { forecast } : {}),
         status: 'open',
       };
@@ -109,8 +109,8 @@ export function createMemoryRepo() {
         size: size || defaultSizeForItem(item),
         spec: spec || '',
         location: location || '',
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
       };
       state.stock.unshift(stock);
       pushEvent(state, 'stock', `${point} added ${stock.qtyAvailable} ${stock.warmth} ${item}`);
@@ -438,8 +438,8 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         minWarmth: minWarmth || requiredWarmthForNeed({ urgency: urg }, cur.weather?.tempC ?? 12),
         size: size || 'any',
         location: location || '',
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
         ...(forecast ? { forecast } : {}),
         status: 'open',
         createdAt: new Date().toISOString(),
@@ -463,8 +463,8 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
         size: size || defaultSizeForItem(item),
         spec: spec || '',
         location: location || '',
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
         createdAt: new Date().toISOString(),
       };
       await db.send(new PutCommand({

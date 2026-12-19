@@ -4,6 +4,8 @@ import RouteMap, { calcDistanceEta } from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
 import CameraButton from './CameraButton.jsx';
 import ImpactShareModal from './ImpactShareModal.jsx';
+import RaahatLogo from './RaahatLogo.jsx';
+import VolunteerMap from './VolunteerMap.jsx';
 import { t, getSavedLang, saveLang } from './i18n.js';
 
 const STORAGE_KEY = 'blanket_run_token';
@@ -78,6 +80,34 @@ const renderProofBlock = (r, lang) => {
     </div>
   );
 };
+
+const SNOW_FLAKES = Array.from({ length: 18 }, (_, i) => ({
+  left: `${(i * 5.6 + (i % 3) * 1.4).toFixed(1)}%`,
+  size: `${2.5 + (i % 4) * 1.0}px`,
+  duration: `${8.5 + (i % 5) * 1.9}s`,
+  delay: `${-((i * 1.37) % 10).toFixed(2)}s`,
+  drift: `${((i % 2 === 0 ? 1 : -1) * (10 + (i % 3) * 6))}px`,
+  opacity: (0.42 + (i % 3) * 0.16).toFixed(2),
+}));
+
+const HeroSnow = () => (
+  <div className="hero-snow" aria-hidden="true">
+    {SNOW_FLAKES.map((f, idx) => (
+      <span
+        key={idx}
+        style={{
+          left: f.left,
+          width: f.size,
+          height: f.size,
+          opacity: f.opacity,
+          animationDuration: f.duration,
+          animationDelay: f.delay,
+          '--drift': f.drift,
+        }}
+      />
+    ))}
+  </div>
+);
 
 const Icon = ({ name, size = 18 }) => {
   const props = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
@@ -338,6 +368,7 @@ export default function App() {
         </div>
         <div className="hero-card">
           <div className="hero-art">
+            <HeroSnow />
             <div className="hero-top-pills">
               <span className={`glass-pill ${coldWave ? 'cold' : ''}`}>{state.weather?.city || 'Ranchi'} · {tempC}°C</span>
               <span className="glass-pill"><span className="dot-live" /> {health.db === 'dynamodb' ? t('awsDynamo', lang) : t('liveSync', lang)}</span>
@@ -346,8 +377,11 @@ export default function App() {
             <div className="route-pin end"><span className="pin-dot pine" /> Ranchi Night Shelter</div>
           </div>
           <div className="hero-body">
-            <h1 className="hero-title">{t('brandName', lang)}</h1>
-            <p className="muted" style={{ marginTop: 6, maxWidth: 580 }}>
+            <div className="brand-lockup">
+              <RaahatLogo size={42} className="brand-svg" />
+              <h1 className="hero-title">{t('brandName', lang)}</h1>
+            </div>
+            <p className="muted" style={{ marginTop: 8, maxWidth: 580 }}>
               {t('heroTagline', lang)}
             </p>
           </div>
@@ -574,7 +608,9 @@ export default function App() {
   return (
     <div className="app-shell">
       <aside className="left-rail" aria-label="Sidebar navigation">
-        <div className="rail-logo">R</div>
+        <div className="rail-logo-wrap">
+          <RaahatLogo size={40} className="brand-svg" />
+        </div>
         <button className={`rail-btn ${tab === 'workspace' ? 'active' : ''}`} title={t('deskHeading', lang, { role: tEnum('role', user.role, lang) })} onClick={() => setTab('workspace')}>
           <Icon name="desk" />
         </button>
@@ -588,7 +624,7 @@ export default function App() {
           <Icon name="sliders" />
         </button>
         <div className="rail-spacer" />
-        <button className="rail-btn" title={t('switchRoleTitle', lang)} onClick={logout}>
+        <button className="rail-btn" title={t('logOut', lang)} aria-label={t('logOut', lang)} onClick={logout}>
           <Icon name="logout" />
         </button>
       </aside>
@@ -596,7 +632,7 @@ export default function App() {
       <main className="main-wrap">
         <div className="topbar">
           <div className="mobile-brand">
-            <div className="rail-logo" style={{ width: 32, height: 32, margin: 0, fontSize: 14 }}>R</div>
+            <RaahatLogo size={32} className="brand-svg" />
             <span>{t('brandName', lang)}</span>
           </div>
           <span className={`location-pill ${coldWave ? 'cold' : ''}`}>
@@ -615,13 +651,14 @@ export default function App() {
             <div className="user-pill">
               <span className="avatar">{user.name.slice(0, 1).toUpperCase()}</span>
               <span style={{ fontSize: 13 }}><b>{user.name}</b> <span className="muted">({tEnum('role', user.role, lang)})</span></span>
-              <button className="ghost" onClick={logout}>{t('switchRole', lang)}</button>
+              <button className="ghost" onClick={logout}>{t('logOut', lang)}</button>
             </div>
           </div>
         </div>
 
         <section className="hero-card">
           <div className="hero-art">
+            <HeroSnow />
             <div className="hero-top-pills">
               <span className={`glass-pill ${coldWave ? 'cold' : ''}`}>
                 {coldWave ? t('coldWaveActive', lang, { temp: tempC }) : t('winterTemp', lang, { temp: tempC })}
@@ -704,6 +741,14 @@ export default function App() {
                 <div className="stack">{myActiveRuns.map(renderLiveRun)}</div>
               </section>
             )}
+
+            <VolunteerMap
+              needs={sortedNeeds}
+              stock={state.stock}
+              matchMap={matchMap}
+              selectedHubs={selectedHubs}
+              lang={lang}
+            />
 
             <section>
               <div className="row" style={{ marginBottom: 12 }}>
@@ -1077,19 +1122,57 @@ export default function App() {
                 </div>
               ))}
             </section>
-            <section className="card">
-              <h3 style={{ marginBottom: 10 }}>{t('volunteerLeaderboard', lang)}</h3>
-              {Object.entries(state.runs.filter(r => r.status === 'delivered').reduce((a, r) => { a[r.volunteer] = (a[r.volunteer] || 0) + r.qty; return a; }, {}))
-                .sort((a, b) => b[1] - a[1])
-                .map(([name, qty]) => (
-                  <div key={name} className="feed-row">
-                    <span>{name}</span>
-                    <b>{t('deliveredCount', lang, { qty })}</b>
-                  </div>
-                ))}
-              {state.runs.every(r => r.status !== 'delivered') && (
-                <p className="muted">{t('leaderboardEmpty', lang)}</p>
-              )}
+            <section className="card lb-card">
+              {(() => {
+                const map = {};
+                for (const r of state.runs) {
+                  if (r.status !== 'delivered') continue;
+                  if (!map[r.volunteer]) map[r.volunteer] = { name: r.volunteer, qty: 0, runs: 0 };
+                  map[r.volunteer].qty += r.qty;
+                  map[r.volunteer].runs += 1;
+                }
+                const leaders = Object.values(map).sort((a, b) => (b.qty - a.qty) || (b.runs - a.runs));
+                const maxQty = leaders[0]?.qty || 1;
+                return (
+                  <>
+                    <div className="row" style={{ marginBottom: 14 }}>
+                      <h3 style={{ margin: 0 }}>{t('volunteerLeaderboard', lang)}</h3>
+                      {leaders.length > 0 && (
+                        <span className="tag ai-verified">{t('leaderboardVolunteers', lang, { n: leaders.length })}</span>
+                      )}
+                    </div>
+                    {leaders.length === 0 ? (
+                      <div className="lb-empty">
+                        <div className="lb-trophy" aria-hidden="true">🏆</div>
+                        <p className="muted">{t('leaderboardEmpty', lang)}</p>
+                      </div>
+                    ) : (
+                      <div className="lb-list">
+                        {leaders.map((v, idx) => {
+                          const rank = idx + 1;
+                          const tier = rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : 'base';
+                          return (
+                            <div key={v.name} className={`lb-row ${tier}`}>
+                              <div className={`lb-rank ${tier}`}>{rank}</div>
+                              <span className={`avatar lb-avatar ${tier}`}>{v.name.slice(0, 1).toUpperCase()}</span>
+                              <div className="lb-meta">
+                                <div className="row" style={{ gap: 8 }}>
+                                  <strong className="lb-name">{v.name}</strong>
+                                  <span className="lb-qty mono">{t('deliveredCount', lang, { qty: v.qty })}</span>
+                                </div>
+                                <div className="lb-bar">
+                                  <div className={`lb-bar-fill ${tier}`} style={{ width: `${pct(v.qty, maxQty)}%` }} />
+                                </div>
+                                <div className="muted" style={{ fontSize: 11 }}>{t('runsCompleted', lang, { n: v.runs })}</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </section>
           </div>
         )}

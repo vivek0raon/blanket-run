@@ -1078,3 +1078,230 @@ button:disabled {
     width: 100%;
   }
 }
+
+/* Custom Raahat Logo lockup */
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-svg {
+  display: block;
+  flex-shrink: 0;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(234, 88, 12, 0.28);
+}
+
+.rail-logo-wrap {
+  margin-bottom: 14px;
+}
+
+/* Subtle hero falling snow animation */
+.hero-art {
+  overflow: hidden;
+}
+
+.hero-snow {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.hero-snow span {
+  position: absolute;
+  top: -10px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.45) 70%, transparent 100%);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.65);
+  animation-name: raahatSnowFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes raahatSnowFall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  50% {
+    transform: translate3d(var(--drift, 14px), 115px, 0);
+  }
+  100% {
+    transform: translate3d(calc(var(--drift, 14px) * -0.4), 245px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-snow { display: none; }
+}
+
+/* Volunteer Shelter & Hub Map */
+.vmap-card {
+  margin-top: 16px;
+}
+
+.vmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.vmap-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vmap-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.vmap-dot.shelter-high { background: #dc2626; }
+.vmap-dot.shelter { background: #059669; }
+.vmap-dot.hub { background: #f97316; }
+
+.vmap-canvas {
+  width: 100%;
+  height: 300px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  z-index: 1;
+}
+
+.vmap-pin-wrap { background: transparent; border: 0; }
+.vmap-pin {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35);
+}
+.vmap-pin.shelter-high { background: #dc2626; width: 20px; height: 20px; }
+.vmap-pin.shelter { background: #059669; }
+.vmap-pin.hub { background: #f97316; border-radius: 6px; }
+
+.vmap-popup {
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 150px;
+}
+.vmap-pop-kind {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+.vmap-pop-kind.high { color: #dc2626; }
+.vmap-pop-kind.shelter { color: #059669; }
+.vmap-pop-kind.hub { color: #ea580c; }
+.vmap-pop-muted { color: #64748b; }
+.vmap-pop-route { margin-top: 3px; font-weight: 600; color: #ea580c; }
+
+/* Upgraded Volunteer Leaderboard */
+.lb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-muted);
+  border: 1px solid transparent;
+}
+
+.lb-row.gold {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border-color: #fde68a;
+}
+.lb-row.silver {
+  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+  border-color: #cbd5e1;
+}
+.lb-row.bronze {
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
+  border-color: #fed7aa;
+}
+
+.lb-rank {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: #e2e8f0;
+  color: var(--ink);
+}
+.lb-rank.gold { background: #f59e0b; color: #fff; }
+.lb-rank.silver { background: #64748b; color: #fff; }
+.lb-rank.bronze { background: #c2410c; color: #fff; }
+
+.lb-avatar.gold { background: #b45309; }
+.lb-avatar.silver { background: #475569; }
+.lb-avatar.bronze { background: #9a3412; }
+
+.lb-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.lb-name {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb-qty {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.lb-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  margin: 5px 0 3px;
+}
+
+.lb-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--coral-grad);
+  transition: width 0.3s ease;
+}
+.lb-bar-fill.gold { background: linear-gradient(90deg, #f59e0b, #ea580c); }
+.lb-bar-fill.silver { background: linear-gradient(90deg, #64748b, #94a3b8); }
+.lb-bar-fill.bronze { background: linear-gradient(90deg, #d97706, #c2410c); }
+
+.lb-empty {
+  text-align: center;
+  padding: 20px 12px;
+  border-radius: 14px;
+  background: var(--surface-muted);
+}
+
+.lb-trophy {
+  font-size: 28px;
+  margin-bottom: 6px;
+}
