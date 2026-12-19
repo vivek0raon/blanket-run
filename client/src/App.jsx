@@ -152,6 +152,7 @@ export default function App() {
   const [formState, setFormState] = useState({ stock: 'idle', need: 'idle', stockNote: '', needNote: '' });
   const [otpInputs, setOtpInputs] = useState({});
   const [claimQtys, setClaimQtys] = useState({});
+  const [claimingId, setClaimingId] = useState(null);
   const [selectedHubs, setSelectedHubs] = useState({});
   const [vehicleCap, setVehicleCap] = useState(null);
   const [aiScan, setAiScan] = useState({ loading: false, suggestion: null, labels: [], error: '' });
@@ -332,14 +333,19 @@ export default function App() {
     }
   };
 
-  const claim = (need, stock, defaultQty) => {
+  const claim = async (need, stock, defaultQty) => {
     if (!stock) return setMsg(t('errNoStock', lang, { item: tEnum('item', need.item, lang).toLowerCase() }));
     const qty = Number(claimQtys[need.id] ?? defaultQty);
     if (!Number.isFinite(qty) || qty <= 0) return setMsg(t('errValidQty', lang));
-    act(
-      () => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token),
-      t('toastClaimed', lang, { qty, item: tEnum('item', need.item, lang).toLowerCase() })
-    );
+    setClaimingId(need.id);
+    try {
+      await act(
+        () => api('/api/runs/claim', { needId: need.id, stockId: stock.id, qty }, token),
+        t('toastClaimed', lang, { qty, item: tEnum('item', need.item, lang).toLowerCase() })
+      );
+    } finally {
+      setClaimingId(null);
+    }
   };
 
   const deliverWithOtp = run => {
@@ -837,7 +843,7 @@ export default function App() {
                                 value={currentQty}
                                 onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
                               />
-                              <button onClick={() => claim(n, matchedStock, defaultQty)}>
+                              <button disabled={claimingId === n.id} onClick={() => claim(n, matchedStock, defaultQty)}>
                                 {t('btnClaim', lang)} · {currentQty}/{remaining}
                               </button>
                             </div>

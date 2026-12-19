@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Raahat Demo Recorder",
+  "version": "1.0.0",
+  "description": "Records polished, cursor-led Raahat demo segments from the active browser tab.",
+  "permissions": ["activeTab", "scripting", "tabCapture", "offscreen", "downloads"],
+  "host_permissions": ["https://blanket-run.52.200.26.66.sslip.io/*"],
+  "action": {
+    "default_title": "Raahat Demo Recorder",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://blanket-run.52.200.26.66.sslip.io/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
