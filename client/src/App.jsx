@@ -750,8 +750,8 @@ export default function App() {
               lang={lang}
             />
 
-            <section>
-              <div className="row" style={{ marginBottom: 12 }}>
+            <section className="open-requests-section">
+              <div className="section-head">
                 <h2 style={{ margin: 0 }}>{t('openShelterRequests', lang)}</h2>
                 <div className="btn-group">
                   <span className="muted">{t('capacityLabel', lang)}</span>
@@ -789,12 +789,12 @@ export default function App() {
                   const itemLabel = tEnum('item', n.item, lang).toLowerCase();
 
                   return (
-                    <article key={n.id} className="card">
-                      <div className="row">
+                    <article key={n.id} className="card need-card">
+                      <div className="row need-head">
                         <h3>{n.shelter}</h3>
                         <span className={`tag ${n.urgency === 'high' ? 'high' : ''}`}>{tEnum('urgency', n.urgency, lang)}</span>
                       </div>
-                      <p className="muted" style={{ marginTop: 4 }}>
+                      <p className="muted">
                         {t('ofDelivered', lang, { delivered: n.qtyDelivered, needed: n.qtyNeeded, item: itemLabel })} · {n.location}
                         {inFlight > 0 ? ` · ${t('inTransitCount', lang, { n: inFlight })}` : ''}
                       </p>
@@ -802,7 +802,7 @@ export default function App() {
                         <div className="m-deliv" style={{ width: `${delivPct}%` }} />
                         <div className="m-transit" style={{ width: `${transitPct}%` }} />
                       </div>
-                      <div className="row" style={{ gap: 6 }}>
+                      <div className="need-meta-row">
                         <span className="muted">{t('priorityLabel', lang)} <b>{m?.priority ?? '—'}</b></span>
                         <div className="btn-group">
                           <span className="tag">{tEnum('warmth', n.minWarmth || m?.requiredWarmth || 'medium', lang)} · {tEnum('size', n.size || 'any', lang)}</span>
@@ -810,76 +810,78 @@ export default function App() {
                         </div>
                       </div>
                       {n.forecast && (
-                        <p className="muted" style={{ marginTop: 6 }}>
+                        <p className="muted">
                           {t('forecastLine', lang, { min: n.forecast.minTemp24hC, wind: n.forecast.windKmh })}
                         </p>
                       )}
                       {matchedStock && (
-                        <p className="muted" style={{ marginTop: 8 }}>
+                        <p className="muted need-best-match">
                           {t('bestMatchLabel', lang)}: <b>{matchedStock.point}</b>
-                          {chosenCandidate?.distanceKm != null ? ` · ${chosenCandidate.distanceKm} km · ~${chosenCandidate.etaMin} ${t('minUnit', lang)}` : ''}
+                          {chosenCandidate?.distanceKm != null ? (
+                            <> · <span className="nowrap">{chosenCandidate.distanceKm}&nbsp;km</span> · <span className="nowrap">~{chosenCandidate.etaMin}&nbsp;{t('minUnit', lang)}</span></>
+                          ) : null}
                           {' · '}{tEnum('warmth', matchedStock.warmth || 'medium', lang)} · {tEnum('size', matchedStock.size || 'std', lang)} ({t('availShort', lang, { n: matchedStock.qtyAvailable })})
                           {chosenCandidate?.warmthFit === 'underweight' && <span className="tag ai-warn" style={{ marginLeft: 6 }}>{t('underInsulated', lang)}</span>}
                         </p>
                       )}
                       {candidates.length > 1 && (
-                        <div style={{ marginTop: 6 }}>
-                          <select
-                            className="hub-select"
-                            value={matchedStock?.id || ''}
-                            onChange={e => setSelectedHubs(prev => ({ ...prev, [n.id]: e.target.value }))}
-                          >
-                            {candidates.map(c => (
-                              <option key={c.stock.id} value={c.stock.id}>
-                                {c.stock.point}{c.distanceKm != null ? ` · ${c.distanceKm} km · ~${c.etaMin} ${t('minUnit', lang)}` : ''} ({tEnum('warmth', c.stock.warmth || 'medium', lang)} · {tEnum('size', c.stock.size || 'std', lang)} · {t('availShort', lang, { n: c.stock.qtyAvailable })})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                        <select
+                          className="hub-select"
+                          value={matchedStock?.id || ''}
+                          onChange={e => setSelectedHubs(prev => ({ ...prev, [n.id]: e.target.value }))}
+                        >
+                          {candidates.map(c => (
+                            <option key={c.stock.id} value={c.stock.id}>
+                              {c.stock.point}{c.distanceKm != null ? ` · ${c.distanceKm} km · ~${c.etaMin} ${t('minUnit', lang)}` : ''} ({tEnum('warmth', c.stock.warmth || 'medium', lang)} · {tEnum('size', c.stock.size || 'std', lang)} · {t('availShort', lang, { n: c.stock.qtyAvailable })})
+                            </option>
+                          ))}
+                        </select>
                       )}
-                      <RouteMap
-                        lang={lang}
-                        shelterName={n.shelter}
-                        shelterLocation={n.location}
-                        shelterLat={n.lat}
-                        shelterLng={n.lng}
-                        pickupName={matchedStock?.point}
-                        pickupLocation={matchedStock?.location}
-                        pickupLat={matchedStock?.lat}
-                        pickupLng={matchedStock?.lng}
-                      />
-                      {n.status === 'open' && maxClaimable > 0 && (
-                        <>
-                          <div className="claim-bar">
-                            <input
-                              type="number"
-                              className="qty-box"
-                              min={1}
-                              max={maxClaimable}
-                              value={currentQty}
-                              onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
-                            />
-                            <button onClick={() => claim(n, matchedStock, defaultQty)}>
-                              {t('btnClaim', lang)} · {currentQty}/{remaining}
-                            </button>
-                          </div>
-                          {vehicleCap && Number(currentQty) > vehicleCap && (
-                            <p className="muted" style={{ color: 'var(--coral)', marginTop: 4 }}>
-                              {t('exceedsCapacity', lang, { cap: vehicleCap })}
-                            </p>
-                          )}
-                        </>
-                      )}
-                      {n.status === 'open' && remaining === 0 && <p className="muted" style={{ marginTop: 10 }}>{t('allClaimedEnRoute', lang)}</p>}
-                      {n.status === 'open' && remaining > 0 && maxClaimable === 0 && (
-                        <p className="muted" style={{ marginTop: 10 }}>
-                          {t('waitingCompatibleStock', lang, {
-                            warmth: tEnum('warmth', n.minWarmth || 'medium', lang),
-                            size: tEnum('size', n.size || 'any', lang),
-                            item: itemLabel,
-                          })}
-                        </p>
-                      )}
+                      <div className="need-card-footer">
+                        <RouteMap
+                          lang={lang}
+                          shelterName={n.shelter}
+                          shelterLocation={n.location}
+                          shelterLat={n.lat}
+                          shelterLng={n.lng}
+                          pickupName={matchedStock?.point}
+                          pickupLocation={matchedStock?.location}
+                          pickupLat={matchedStock?.lat}
+                          pickupLng={matchedStock?.lng}
+                        />
+                        {n.status === 'open' && maxClaimable > 0 && (
+                          <>
+                            <div className="claim-bar">
+                              <input
+                                type="number"
+                                className="qty-box"
+                                min={1}
+                                max={maxClaimable}
+                                value={currentQty}
+                                onChange={e => setClaimQtys(prev => ({ ...prev, [n.id]: e.target.value }))}
+                              />
+                              <button onClick={() => claim(n, matchedStock, defaultQty)}>
+                                {t('btnClaim', lang)} · {currentQty}/{remaining}
+                              </button>
+                            </div>
+                            {vehicleCap && Number(currentQty) > vehicleCap && (
+                              <p className="muted" style={{ color: 'var(--coral)', marginTop: 4 }}>
+                                {t('exceedsCapacity', lang, { cap: vehicleCap })}
+                              </p>
+                            )}
+                          </>
+                        )}
+                        {n.status === 'open' && remaining === 0 && <p className="muted" style={{ marginTop: 10 }}>{t('allClaimedEnRoute', lang)}</p>}
+                        {n.status === 'open' && remaining > 0 && maxClaimable === 0 && (
+                          <p className="muted" style={{ marginTop: 10 }}>
+                            {t('waitingCompatibleStock', lang, {
+                              warmth: tEnum('warmth', n.minWarmth || 'medium', lang),
+                              size: tEnum('size', n.size || 'any', lang),
+                              item: itemLabel,
+                            })}
+                          </p>
+                        )}
+                      </div>
                     </article>
                   );
                 })}

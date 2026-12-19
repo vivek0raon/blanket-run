@@ -78,8 +78,8 @@ function projectPair(orig, dest) {
   const bMaxLng = maxLng + padLng;
 
   const proj = pt => ({
-    x: Math.max(34, Math.min(286, 30 + ((pt.lng - bMinLng) / (bMaxLng - bMinLng)) * 260)),
-    y: Math.max(24, Math.min(108, 108 - ((pt.lat - bMinLat) / (bMaxLat - bMinLat)) * 84)),
+    x: Math.max(46, Math.min(274, 34 + ((pt.lng - bMinLng) / (bMaxLng - bMinLng)) * 252)),
+    y: Math.max(26, Math.min(98, 98 - ((pt.lat - bMinLat) / (bMaxLat - bMinLat)) * 72)),
   });
   return { dPt: proj(dest), oPt: orig ? proj(orig) : null };
 }
@@ -109,14 +109,14 @@ export default function RouteMap({ shelterName, shelterLocation, shelterLat, she
 
   return (
     <div className="route-map-card">
-      <svg className="route-map-svg" viewBox="0 0 320 136" role="img" aria-label={`Map showing ${shelterName}`}>
+      <svg className="route-map-svg" viewBox="0 0 320 124" role="img" aria-label={`Map showing ${shelterName}`}>
         <defs>
           <linearGradient id="mapBg" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stopColor="#f4f8fc" />
             <stop offset="100%" stopColor="#eaf1f8" />
           </linearGradient>
         </defs>
-        <rect width="320" height="136" rx="14" fill="url(#mapBg)" />
+        <rect width="320" height="124" fill="url(#mapBg)" />
 
         {/* Subtle Ranchi green belts & Subarnarekha contour */}
         <ellipse cx="95" cy="48" rx="34" ry="18" fill="#e2efe8" opacity="0.65" />
