@@ -53,11 +53,63 @@ export function createMemoryRepo() {
       const changed = memExpire(state, now);
       return { state, changed };
     },
-    async reset() {
+    async reset(scope = 'all') {
+      if (scope === 'runs') {
+        for (const s of state.stock) {
+          s.qtyAvailable += s.qtyReserved;
+          s.qtyReserved = 0;
+        }
+        for (const n of state.needs) {
+          n.qtyDelivered = 0;
+          n.status = 'open';
+        }
+        state.runs = [];
+        state.metrics = { claimsBlocked: 0, claimsAutoReleased: 0 };
+        pushEvent(state, 'weather', 'Demo reset: cleared runs & deliveries (kept shelters and stock)');
+        return state;
+      }
+      if (scope === 'needs') {
+        const defaults = seed().needs;
+        const defaultIds = new Set(defaults.map(n => n.id));
+        const activeRemoved = state.runs.filter(r => (r.status === 'claimed' || r.status === 'picked_up') && !defaultIds.has(r.needId));
+        for (const r of activeRemoved) {
+          const s = state.stock.find(st => st.id === r.stockId);
+          if (s) {
+            s.qtyReserved = Math.max(0, s.qtyReserved - r.qty);
+            s.qtyAvailable += r.qty;
+          }
+        }
+        state.runs = state.runs.filter(r => defaultIds.has(r.needId));
+        state.needs = defaults.map(n => ({ ...n }));
+        pushEvent(state, 'need', 'Demo reset: restored default shelters (kept hub stock)');
+        return state;
+      }
+      if (scope === 'stock') {
+        const defaults = seed().stock;
+        const defaultIds = new Set(defaults.map(s => s.id));
+        state.runs = state.runs.filter(r => defaultIds.has(r.stockId));
+        state.stock = defaults.map(s => ({ ...s }));
+        pushEvent(state, 'stock', 'Demo reset: restored default hub stock (kept shelters)');
+        return state;
+      }
       state = seed();
       return state;
     },
-    async setWeather(tempC) {
+    async setWeather(tempC, needId) {
+      if (needId) {
+        const need = state.needs.find(n => n.id === needId);
+        if (!need) return { error: 'Shelter not found', status: 404 };
+        need.forecast = {
+          currentTempC: tempC,
+          minTemp24hC: tempC,
+          feelsLikeC: tempC,
+          windKmh: need.forecast?.windKmh ?? 12,
+          fetchedAt: new Date().toISOString(),
+          source: 'simulated',
+        };
+        pushEvent(state, 'weather', `${need.shelter} temp simulated to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`);
+        return state;
+      }
       state.weather = { ...state.weather, tempC };
       for (const n of state.needs) delete n.forecast;
       pushEvent(state, 'weather', `${state.weather.city || 'Ranchi'} temp set to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`);
@@ -357,15 +409,113 @@ export function createDynamoRepo({ tableName, region = process.env.AWS_REGION ||
       const { changed, state } = await expireStale(now);
       return { state, changed };
     },
-    async reset() {
+    async reset(scope = 'all') {
+      if (scope === 'runs') {
+        const cur = await loadState();
+        const runKeys = cur.runs.map(r => ({ DeleteRequest: { Key: { pk: 'RUN', sk: r.id } } }));
+        if (runKeys.length > 0) await batchWrite(runKeys);
+        for (const s of cur.stock) {
+          if (s.qtyReserved > 0) {
+            await db.send(new UpdateCommand({
+              TableName: tableName,
+              Key: { pk: 'STOCK', sk: s.id },
+              UpdateExpression: 'SET qtyAvailable = :a, qtyReserved = :z',
+              ExpressionAttributeValues: { ':a': s.qtyAvailable + s.qtyReserved, ':z': 0 },
+            }));
+          }
+        }
+        for (const n of cur.needs) {
+          await db.send(new UpdateCommand({
+            TableName: tableName,
+            Key: { pk: 'NEED', sk: n.id },
+            UpdateExpression: 'SET qtyDelivered = :z, qtyInFlight = :z, qtyRemaining = :q, #st = :open',
+            ExpressionAttributeNames: { '#st': 'status' },
+            ExpressionAttributeValues: { ':z': 0, ':q': n.qtyNeeded, ':open': 'open' },
+          }));
+        }
+        await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'META', sk: 'CONFIG' },
+          UpdateExpression: 'SET metrics = :m',
+          ExpressionAttributeValues: { ':m': { claimsBlocked: 0, claimsAutoReleased: 0 } },
+        }));
+        await recordActivity({ type: 'weather', text: 'Demo reset: cleared runs & deliveries (kept shelters and stock)' });
+        return loadState();
+      }
+      if (scope === 'needs') {
+        const cur = await loadState();
+        const defaults = seed().needs;
+        const delNeeds = cur.needs.map(n => ({ DeleteRequest: { Key: { pk: 'NEED', sk: n.id } } }));
+        const delRuns = cur.runs.map(r => ({ DeleteRequest: { Key: { pk: 'RUN', sk: r.id } } }));
+        if (delNeeds.length + delRuns.length > 0) await batchWrite([...delNeeds, ...delRuns]);
+        for (const s of cur.stock) {
+          if (s.qtyReserved > 0) {
+            await db.send(new UpdateCommand({
+              TableName: tableName,
+              Key: { pk: 'STOCK', sk: s.id },
+              UpdateExpression: 'SET qtyAvailable = :a, qtyReserved = :z',
+              ExpressionAttributeValues: { ':a': s.qtyAvailable + s.qtyReserved, ':z': 0 },
+            }));
+          }
+        }
+        await batchWrite(defaults.map(n => ({
+          PutRequest: { Item: { pk: 'NEED', sk: n.id, ...n, qtyInFlight: 0, qtyRemaining: n.qtyNeeded } },
+        })));
+        await recordActivity({ type: 'need', text: 'Demo reset: restored default shelters (kept hub stock)' });
+        return loadState();
+      }
+      if (scope === 'stock') {
+        const cur = await loadState();
+        const defaults = seed().stock;
+        const delStock = cur.stock.map(s => ({ DeleteRequest: { Key: { pk: 'STOCK', sk: s.id } } }));
+        const delRuns = cur.runs.map(r => ({ DeleteRequest: { Key: { pk: 'RUN', sk: r.id } } }));
+        if (delStock.length + delRuns.length > 0) await batchWrite([...delStock, ...delRuns]);
+        for (const n of cur.needs) {
+          await db.send(new UpdateCommand({
+            TableName: tableName,
+            Key: { pk: 'NEED', sk: n.id },
+            UpdateExpression: 'SET qtyDelivered = :z, qtyInFlight = :z, qtyRemaining = :q, #st = :open',
+            ExpressionAttributeNames: { '#st': 'status' },
+            ExpressionAttributeValues: { ':z': 0, ':q': n.qtyNeeded, ':open': 'open' },
+          }));
+        }
+        await batchWrite(defaults.map(s => ({
+          PutRequest: { Item: { pk: 'STOCK', sk: s.id, ...s } },
+        })));
+        await recordActivity({ type: 'stock', text: 'Demo reset: restored default hub stock (kept shelters)' });
+        return loadState();
+      }
       const items = (await scanAll()).filter(i => i.pk !== 'USER');
       if (items.length > 0) {
         await batchWrite(items.map(i => ({ DeleteRequest: { Key: { pk: i.pk, sk: i.sk } } })));
       }
       return seedTable();
     },
-    async setWeather(tempC) {
+    async setWeather(tempC, needId) {
       const state = await loadState();
+      if (needId) {
+        const need = state.needs.find(n => n.id === needId);
+        if (!need) return { error: 'Shelter not found', status: 404 };
+        const fc = {
+          currentTempC: tempC,
+          minTemp24hC: tempC,
+          feelsLikeC: tempC,
+          windKmh: need.forecast?.windKmh ?? 12,
+          fetchedAt: new Date().toISOString(),
+          source: 'simulated',
+        };
+        await db.send(new UpdateCommand({
+          TableName: tableName,
+          Key: { pk: 'NEED', sk: needId },
+          UpdateExpression: 'SET forecast = :f',
+          ExpressionAttributeValues: { ':f': fc },
+        }));
+        await recordActivity({
+          type: 'weather',
+          text: `${need.shelter} temp simulated to ${tempC}°C${tempC <= COLD_WAVE_THRESHOLD_C ? ' (Cold-Wave Alert!)' : ''}`,
+        });
+        return loadState();
+      }
       const weather = { ...state.weather, tempC };
       await db.send(new UpdateCommand({
         TableName: tableName,

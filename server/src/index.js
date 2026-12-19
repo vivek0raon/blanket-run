@@ -196,8 +196,9 @@ export async function createServerApp({
     res.json(sanitizeStateForUser(state, req.user));
   }));
   app.post('/api/reset', requireAuth, wrap(async (req, res) => {
-    weatherSimulated = false;
-    state = await repo.reset();
+    const scope = ['runs', 'needs', 'stock', 'all'].includes(req.body?.scope) ? req.body.scope : 'all';
+    if (scope === 'all') weatherSimulated = false;
+    state = await repo.reset(scope);
     emit();
     res.json(sanitizeStateForUser(state, req.user));
   }));
@@ -206,8 +207,11 @@ export async function createServerApp({
     if (!Number.isFinite(tempC) || tempC < -30 || tempC > 50) {
       return res.status(400).json({ error: 'tempC must be between -30 and 50' });
     }
-    weatherSimulated = true;
-    state = await repo.setWeather(Math.round(tempC * 10) / 10);
+    const needId = req.body?.needId ? String(req.body.needId) : null;
+    if (!needId) weatherSimulated = true;
+    const out = await repo.setWeather(Math.round(tempC * 10) / 10, needId);
+    if (out?.error) return res.status(out.status || 400).json({ error: out.error });
+    state = out;
     emit();
     res.json(state.weather);
   }));

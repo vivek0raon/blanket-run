@@ -4,6 +4,7 @@ import RouteMap, { calcDistanceEta } from './RouteMap.jsx';
 import MapLocationPicker from './MapLocationPicker.jsx';
 import CameraButton from './CameraButton.jsx';
 import ImpactShareModal from './ImpactShareModal.jsx';
+import DemoControlsModal from './DemoControlsModal.jsx';
 import RaahatLogo from './RaahatLogo.jsx';
 import VolunteerMap from './VolunteerMap.jsx';
 import { t, getSavedLang, saveLang } from './i18n.js';
@@ -706,30 +707,6 @@ export default function App() {
           </div>
         </section>
 
-        {showControls && (
-          <section className="card demo-drawer">
-            <div className="control-group">
-              <label>{t('tempSimLabel', lang, { temp: tempC })}</label>
-              <input type="range" min="-2" max="20" step="1" value={tempC} onChange={e => act(() => api('/api/weather', { tempC: Number(e.target.value) }, token))} />
-              <div className="btn-group">
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 20 }, token))}>{t('mild20', lang)}</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 4 }, token))}>{t('coldWave4', lang)}</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather', { tempC: 0 }, token))}>{t('freeze0', lang)}</button>
-                <button className="secondary" onClick={() => act(() => api('/api/weather/live', {}, token))}>{t('liveRanchi', lang)}</button>
-              </div>
-            </div>
-            <div className="control-group">
-              <label>{t('expiryWindowLabel', lang, { window: ttlMs >= 60000 ? `${Math.round(ttlMs / 60000)}m` : `${Math.round(ttlMs / 1000)}s` })}</label>
-              <div className="btn-group">
-                <button className={ttlMs === 900000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 900000 }, token))}>{t('win15m', lang)}</button>
-                <button className={ttlMs === 30000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 30000 }, token))}>{t('win30s', lang)}</button>
-                <button className={ttlMs === 10000 ? 'dark' : 'secondary'} onClick={() => act(() => api('/api/settings/ttl', { ttlMs: 10000 }, token))}>{t('win10s', lang)}</button>
-                <button className="ghost" onClick={() => act(() => api('/api/reset', {}, token))}>{t('resetDemo', lang)}</button>
-              </div>
-            </div>
-          </section>
-        )}
-
         {msg && <p className="notice">{msg}</p>}
         {toast && <p className="notice success">✓ {toast}</p>}
 
@@ -1228,6 +1205,19 @@ export default function App() {
         open={showImpact}
         onClose={() => setShowImpact(false)}
         state={state}
+        lang={lang}
+      />
+
+      <DemoControlsModal
+        open={showControls}
+        onClose={() => setShowControls(false)}
+        state={state}
+        tempC={tempC}
+        ttlMs={ttlMs}
+        onSimulateWeather={body => act(() => api('/api/weather', body, token))}
+        onLiveWeather={() => act(() => api('/api/weather/live', {}, token))}
+        onSetTtl={ms => act(() => api('/api/settings/ttl', { ttlMs: ms }, token))}
+        onResetScope={scope => act(() => api('/api/reset', { scope }, token))}
         lang={lang}
       />
     </div>

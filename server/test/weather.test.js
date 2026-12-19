@@ -86,3 +86,101 @@ test('POST /api/needs with unknown place and no coords does not crash', async ()
     await srv.close();
   }
 });
+
+test('per-shelter weather simulation and scoped demo resets preserve other data', async () => {
+  const { srv, base } = await startTestApp({
+    startWeatherSync: false,
+    fetchForecast: async () => null,
+  });
+  try {
+    const regShelter = await (await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Custom Lead', email: 'c1@example.com', password: 'password123',
+        role: 'shelter', orgName: 'Custom Shelter', location: 'Doranda',
+      }),
+    })).json();
+    const regHub = await (await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Hub Lead', email: 'h1@example.com', password: 'password123',
+        role: 'hub', orgName: 'Custom Hub', location: 'Lalpur',
+      }),
+    })).json();
+    const vol = await (await fetch(`${base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Vol One', email: 'v1@example.com', password: 'password123',
+        role: 'volunteer', location: 'Ranchi',
+      }),
+    })).json();
+
+    // Add custom shelter & custom stock
+    const newNeed = await (await fetch(`${base}/api/needs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regShelter.token}` },
+      body: JSON.stringify({ shelter: 'Custom Shelter', item: 'blankets', qtyNeeded: 10, urgency: 'medium', location: 'Doranda' }),
+    })).json();
+    await fetch(`${base}/api/stock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regHub.token}` },
+      body: JSON.stringify({ point: 'Custom Hub', item: 'blankets', qtyAvailable: 12, warmth: 'heavy', size: 'single', location: 'Lalpur' }),
+    });
+
+    // Simulate 2C ONLY for newNeed
+    const simRes = await fetch(`${base}/api/weather`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vol.token}` },
+      body: JSON.stringify({ tempC: 2, needId: newNeed.id }),
+    });
+    assert.equal(simRes.status, 200);
+    const st1 = await (await fetch(`${base}/api/state`)).json();
+    const customNeed = st1.needs.find(n => n.id === newNeed.id);
+    const otherNeed = st1.needs.find(n => n.id === 'need-2');
+    assert.equal(customNeed.forecast.minTemp24hC, 2);
+    assert.equal(customNeed.forecast.source, 'simulated');
+    assert.equal(otherNeed.forecast, undefined);
+
+    // Claim 10 on need-1 then reset ONLY 'runs' -> custom shelter & custom stock stay intact
+    await fetch(`${base}/api/runs/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vol.token}` },
+      body: JSON.stringify({ needId: 'need-1', stockId: 'stock-1', qty: 10 }),
+    });
+    await fetch(`${base}/api/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vol.token}` },
+      body: JSON.stringify({ scope: 'runs' }),
+    });
+    const st2 = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(st2.runs.length, 0);
+    assert.equal(st2.stock.find(s => s.id === 'stock-1').qtyAvailable, 60);
+    assert.ok(st2.needs.some(n => n.shelter === 'Custom Shelter'), 'custom shelter preserved');
+    assert.ok(st2.stock.some(s => s.point === 'Custom Hub'), 'custom stock preserved');
+
+    // Reset ONLY 'needs' -> custom stock preserved, default shelters restored
+    await fetch(`${base}/api/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vol.token}` },
+      body: JSON.stringify({ scope: 'needs' }),
+    });
+    const st3 = await (await fetch(`${base}/api/state`)).json();
+    assert.ok(!st3.needs.some(n => n.shelter === 'Custom Shelter'));
+    assert.ok(st3.stock.some(s => s.point === 'Custom Hub'));
+
+    // Reset ONLY 'stock' -> default stock restored
+    await fetch(`${base}/api/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${vol.token}` },
+      body: JSON.stringify({ scope: 'stock' }),
+    });
+    const st4 = await (await fetch(`${base}/api/state`)).json();
+    assert.ok(!st4.stock.some(s => s.point === 'Custom Hub'));
+    assert.equal(st4.stock.length, 2);
+  } finally {
+    await srv.close();
+  }
+});
